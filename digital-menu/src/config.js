@@ -20,7 +20,7 @@ export const BRAND_CONFIG = {
     instagram: "",
     whatsapp: "01201722229",
   },
-  googleSheetApiUrl: "https://script.google.com/macros/s/AKfycbzYVynhVXSwOiQmLZFFC6mqZcg6GJKJic2HztRmJmmSJ57nCbAJwbZBE-E3njE2-swY/exec",
+  googleSheetApiUrl: "https://script.google.com/macros/s/AKfycbzdcOS_9ca0Aj6Q1Pkyb0aRRDYJzdHQ1x-TkM1fqkW8YezT1hq5XDhOcd0_wtkreYh2/exec",
   defaultTheme: "dark",
   adminPassword: "basla123",
 };
