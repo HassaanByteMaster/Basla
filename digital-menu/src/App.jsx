@@ -36,6 +36,18 @@ function InstagramIcon({ size = 20 }) {
   );
 }
 
+// أحجام الصنف: من الشيت (variants) لو موجودة، وإلا من priceRange القديم.
+// لو مفيش حجم سعره زي السعر الأساسي، بيتضاف «عادي» بالسعر الأساسي (نفس قاعدة السيرفر بالظبط)
+const BASE_SIZE = 'عادي';
+function itemSizes(item) {
+  if (item.variants && item.variants.length) {
+    const opts = item.variants.map(v => ({ label: v.name, price: v.price }));
+    if (!opts.some(o => o.price === item.price)) opts.unshift({ label: BASE_SIZE, price: item.price });
+    return opts.length >= 2 ? opts : null;
+  }
+  return parseSizes(item.priceRange);
+}
+
 function parseSizes(priceRange) {
   if (!priceRange) return null;
   const prices = priceRange.split('-').map(Number).filter(n => !isNaN(n) && n > 0);
@@ -493,7 +505,7 @@ function SizePicker({ sizes, selectedIndex, onSelect }) {
 // Item Card
 function ItemCard({ item, delay, onItemClick, onAddEffect, category }) {
   const { add, items, updateQty, isReadOnly } = useCart();
-  const sizes = parseSizes(item.priceRange);
+  const sizes = itemSizes(item);
   const hasMultiSize = sizes && sizes.length >= 2;
   const [sizeIdx, setSizeIdx] = useState(0);
   const [justAdded, setJustAdded] = useState(false);
@@ -502,7 +514,7 @@ function ItemCard({ item, delay, onItemClick, onAddEffect, category }) {
   const activeSize = hasMultiSize ? sizes[sizeIdx] : null;
   const activePrice = activeSize ? activeSize.price : item.price;
   const cartId = hasMultiSize ? `${item.id}-${sizeIdx}` : item.id;
-  const baseLabel = hasMultiSize ? `${item.name} (${activeSize.label})` : item.name;
+  const baseLabel = hasMultiSize && activeSize.label !== BASE_SIZE ? `${item.name} (${activeSize.label})` : item.name;
   const cartLabel = category && category.name ? `${baseLabel} - ${category.name}` : baseLabel;
   const existing = items.find(i => i.cartId === cartId);
 
@@ -743,7 +755,7 @@ function ItemDetailModal({ item, category, onClose, onAdd }) {
   const [qty, setQty] = useState(1);
   const [added, setAdded] = useState(false);
 
-  const sizes = parseSizes(item.priceRange);
+  const sizes = itemSizes(item);
   const hasMultiSize = sizes && sizes.length >= 2;
   const activeSize = hasMultiSize ? sizes[sizeIdx] : null;
   const activePrice = activeSize ? activeSize.price : item.price;
@@ -765,7 +777,7 @@ function ItemDetailModal({ item, category, onClose, onAdd }) {
 
   const handleAdd = (e) => {
     const cartId = hasMultiSize ? `${item.id}-${sizeIdx}` : item.id;
-    const baseLabel = hasMultiSize ? `${item.name} (${activeSize.label})` : item.name;
+    const baseLabel = hasMultiSize && activeSize.label !== BASE_SIZE ? `${item.name} (${activeSize.label})` : item.name;
     const cartLabel = category && category.name ? `${baseLabel} - ${category.name}` : baseLabel;
     const finalLabel = instructions.trim() ? `${cartLabel} [${instructions}]` : cartLabel;
 
@@ -794,7 +806,7 @@ function ItemDetailModal({ item, category, onClose, onAdd }) {
         </button>
 
         <div className="detail-modal__img-wrap">
-          <img src={getCategoryImage(category?.id)} alt={item.name} className="detail-modal__img" />
+          <img src={item.image || getCategoryImage(category?.id)} alt={item.name} className="detail-modal__img" />
           <div className="detail-modal__img-overlay" />
           {category && (
             <span className="detail-modal__badge" style={{ '--cc': category.color }}>

@@ -305,9 +305,11 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
         </header>
 
         <main className="ax-content">
-          {!boot.role && (
+          {!boot.fromCache && (boot.version || 0) < 4.1 && (
             <div className="ax-banner ax-banner--err ax-banner--page">
-              ملف assistant.gs في Apps Script لسه النسخة القديمة. انسخ الملف الجديد مكانه، وبعدين Deploy ← Manage deployments ← New version.
+              السيرفر لسه شغال بنسخة قديمة{boot.version ? ` (${boot.version})` : ''}، فالعملاء والطباعة والملخص مش هيشتغلوا.
+              حط الملفين الجداد (google-apps-script.js و assistant.gs) في Apps Script، وشغّل authorizeAssistant،
+              وبعدين Deploy ← Manage deployments ← ✏️ على «AI Assistant» ← New version.
             </div>
           )}
           {Section === 'live' && (

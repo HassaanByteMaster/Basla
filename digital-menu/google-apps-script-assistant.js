@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════
- *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v4
+ *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v4.1
  * ═══════════════════════════════════════════════════════════
  *  انسخ الملف ده كملف (assistant.gs) في نفس مشروع Apps Script
  *  بتاع google-apps-script.js. بيستخدم SH و CAT_MAP و _serveMenu و _json.
@@ -45,7 +45,37 @@ var AI = {
   MAX_IMAGE_B64: 6 * 1024 * 1024,
   IMG_FOLDER_NAME: 'صور منيو بصلة مصر',
   BRIEF_HOUR: 9,
+  VERSION: 4.1,
+  LIVE_CACHE_SEC: 5,
+  CUSTOMER_SYNC_SEC: 120,
 };
+
+// ───────────────────────── كاش جوه الطلب الواحد ─────────────────────────
+// كل طلب من اللوحة بيشتغل لوحده، فالقراية من الشيت بتحصل مرة واحدة بس جوه الطلب
+// حتى لو التقارير محتاجة نفس الداتا 7 مرات. أي كتابة بتمسحه عشان القراية اللي بعدها تبقى جديدة.
+var _AI_MEMO = {};
+function _aiMemo(key, fn) {
+  if (!Object.prototype.hasOwnProperty.call(_AI_MEMO, key)) _AI_MEMO[key] = fn();
+  return _AI_MEMO[key];
+}
+function _aiProps() {
+  return _aiMemo('props', function() { return PropertiesService.getScriptProperties().getProperties(); });
+}
+function _aiProp(name) { return _aiProps()[name] || null; }
+function _aiTz() { return _aiMemo('tz', function() { return Session.getScriptTimeZone(); }); }
+
+// بعد أي كتابة: القراية الجاية تبقى من الشيت، واللايف بيتحدث على طول عند كل الأجهزة
+function _aiDirty(customers) {
+  _AI_MEMO = {};
+  var cache = CacheService.getScriptCache();
+  cache.removeAll(['ai_live_owner', 'ai_live_cashier', 'ai_cstats']);
+  if (customers) cache.put('ai_csync', '1', 21600);
+}
+
+// التواريخ بتتقري بتوقيت السكريبت نفسه، فمش محتاجين Utilities.formatDate (بطيئة) جوه اللوبات
+function _aiPad(n) { return n < 10 ? '0' + n : String(n); }
+function _aiYmd(d) { return d.getFullYear() + '-' + _aiPad(d.getMonth() + 1) + '-' + _aiPad(d.getDate()); }
+function _aiStamp(d) { return _aiYmd(d) + ' ' + _aiPad(d.getHours()) + ':' + _aiPad(d.getMinutes()); }
 
 // (مكتوبة هنا مباشرة ومش من STATUSES، عشان ترتيب تحميل الملفات في Apps Script ميأثرش)
 var AI_STATUS = {
@@ -89,6 +119,7 @@ var AI_ROUTES = {
 };
 
 function _assistantRoute(ss, payload) {
+  _AI_MEMO = {};
   var auth = _aiCheckPin(payload.pin);
   if (!auth.ok) return _json({ error: auth.error, code: 'AUTH' });
 
@@ -112,9 +143,8 @@ function _aiLocked(fn) {
 
 // ───────────────────────── الباسورد والأدوار ─────────────────────────
 function _aiCheckPin(pin) {
-  var props = PropertiesService.getScriptProperties();
-  var owner = props.getProperty('ASSISTANT_PIN');
-  var cashier = props.getProperty('CASHIER_PIN');
+  var owner = _aiProp('ASSISTANT_PIN');
+  var cashier = _aiProp('CASHIER_PIN');
   if (!owner) return { ok: false, error: 'لسه محدش حط ASSISTANT_PIN في Script Properties.' };
 
   var cache = CacheService.getScriptCache();
@@ -135,6 +165,7 @@ function _aiBootstrap(ss, role) {
     .map(_aiMenuRowPublic);
   return {
     success: true,
+    version: AI.VERSION,
     role: role,
     brand: 'بصلة مصر',
     categories: _aiCategories(rows),
@@ -146,14 +177,21 @@ function _aiBootstrap(ss, role) {
 
 // ───────────────────────── المحادثة ─────────────────────────
 function _aiChat(ss, payload, role) {
-  var key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  var key = _aiProp('GEMINI_API_KEY');
   if (!key) return { error: 'لسه محدش حط GEMINI_API_KEY في Script Properties.' };
 
+  // Gemini عايز المحادثة تبدأ بالمستخدم وتبدّل بين الطرفين: بندمج الرسايل المتتالية من نفس الطرف
   var contents = [];
   (payload.history || []).slice(-AI.MAX_HISTORY).forEach(function(m) {
     var text = String(m.text || '').slice(0, 2000);
-    if (text) contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: text }] });
+    if (!text) return;
+    var role = m.role === 'assistant' ? 'model' : 'user';
+    var prev = contents[contents.length - 1];
+    if (!prev && role === 'model') return;
+    if (prev && prev.role === role) prev.parts[0].text += '\n' + text;
+    else contents.push({ role: role, parts: [{ text: text }] });
   });
+  if (contents.length && contents[contents.length - 1].role === 'user') contents.pop();
 
   var msg = String(payload.message || '').slice(0, 2000).trim();
   var transcript = null;
@@ -205,9 +243,12 @@ function _aiChat(ss, payload, role) {
 
 // لو الموديل زحمة أو مش متاح، بيجرب تاني وبعدين بيجرب الموديل اللي بعده في القايمة
 function _aiCallGemini(key, body) {
-  var props = PropertiesService.getScriptProperties();
-  var models = [props.getProperty('GEMINI_MODEL') || AI.DEFAULT_MODEL].concat(AI.FALLBACK_MODELS)
-    .filter(function(m, i, arr) { return m && arr.indexOf(m) === i; });
+  var cache = CacheService.getScriptCache();
+  var good = cache.get('ai_model_ok');
+  // الموديل اللي اشتغل آخر مرة بيتجرب الأول، واللي رجّع 404 بيتشال يوم كامل بدل ما ندفع رحلة زيادة كل مرة
+  var models = [good, _aiProp('GEMINI_MODEL') || AI.DEFAULT_MODEL].concat(AI.FALLBACK_MODELS)
+    .filter(function(m, i, arr) { return m && arr.indexOf(m) === i && !cache.get('ai_model_404_' + m); });
+  if (!models.length) models = AI.FALLBACK_MODELS.slice();
   var lastErr = '';
 
   for (var mi = 0; mi < models.length; mi++) {
@@ -226,13 +267,16 @@ function _aiCallGemini(key, body) {
 
       if (code === 200) {
         var cand = data.candidates && data.candidates[0];
-        if (cand && cand.content) return { content: cand.content, model: models[mi] };
+        if (cand && cand.content) {
+          if (good !== models[mi]) cache.put('ai_model_ok', models[mi], 21600);
+          return { content: cand.content, model: models[mi] };
+        }
         lastErr = 'Gemini مردش برد مفهوم.';
         break;
       }
       if (code === 400 || code === 401 || code === 403) return { error: 'مشكلة في مفتاح Gemini أو الطلب: ' + msg };
       lastErr = msg;
-      if (code === 404) break;
+      if (code === 404) { cache.put('ai_model_404_' + models[mi], '1', 86400); break; }
       if (code === 429 || code >= 500) { Utilities.sleep(1200 * (attempt + 1)); continue; }
       break;
     }
@@ -265,9 +309,10 @@ function _aiTranscribe(key, audio) {
 
 // ───────────────────────── التعليمات ─────────────────────────
 function _aiSystemPrompt(menu, role) {
-  var tz = Session.getScriptTimeZone();
-  var now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
-  var dow = AI_WEEKDAYS[Number(Utilities.formatDate(new Date(), tz, 'u')) % 7];
+  var tz = _aiTz();
+  var nowD = new Date();
+  var now = _aiStamp(nowD);
+  var dow = AI_WEEKDAYS[nowD.getDay()];
   var lines = menu.map(function(it) {
     var p = String(it.price);
     if (it.variants) {
@@ -286,6 +331,7 @@ function _aiSystemPrompt(menu, role) {
     '',
     'أي حاجة بتتكتب في الشيت بتطلع ككارت المستخدم بيأكده، فمتقولش أبداً إن حاجة اتسجلت أو اتغيرت. قول «راجع الكارت ودوس تأكيد».',
     'لو الطلب مش واضح (صنف مش موجود، حجم ناقص، أوردر مش معروف) اسأل سؤال واحد محدد بالاختيارات، ومتخمّنش.',
+    'العملاء: الأوردر ممكن يتسجل عليه اسم وموبايل العميل (اختياري)، وفيه شيت عملاء بيتبني لوحده منهم. أي سؤال عن العملاء (أحسن عملاء، عميل معين، مين رجع تاني) جاوبه بالأدوات' + (owner ? ' (analyze مع group_by customer أو find_customer)' : ' (find_customer)') + '. لو مفيش طلبات عليها موبايل قول إن لسه مفيش عملاء متسجلين، وإن الكاشير يقدر يكتب موبايل العميل في خانة «ضيف عميل» وهو بيسجل الأوردر.',
     '',
     'الأدوات:',
     '- prepare_order: أوردر جديد. لو مفيش طاولة اسأل، أو «تيك أواي» لو قال كده. لو قال اسم أو رقم موبايل العميل حطهم، ومتسألش عنهم لو مقالهمش.',
@@ -518,11 +564,16 @@ function _aiMenu(ss) {
 }
 
 function _aiClearMenuCache() {
-  CacheService.getScriptCache().removeAll(['ai_menu', 'ai_popular']);
+  CacheService.getScriptCache().removeAll(['ai_menu', 'ai_popular', 'menu_json']);
+  _AI_MEMO = {};
 }
 
 // كل صفوف المنيو كما هي في الشيت، والمخفي معاهم
 function _aiMenuRows(ss) {
+  return _aiMemo('menu_rows', function() { return _aiReadMenuRows(ss); });
+}
+
+function _aiReadMenuRows(ss) {
   var sh = ss.getSheetByName(SH.MENU);
   if (!sh) return [];
   var last = sh.getLastRow();
@@ -678,8 +729,7 @@ function _aiCommitOrder(ss, data, source) {
   var row = [id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, source || 'سجّله المساعد', cust.name, cust.phone];
   sh.appendRow(row);
   sh.setRowHeight(sh.getLastRow(), 34);
-  CacheService.getScriptCache().removeAll(['ai_popular', 'ai_cstats']);
-  if (cust.phone) _aiSyncCustomers(ss);
+  _aiDirty(!!cust.phone);
   return { success: true, kind: 'order', orderId: id, total: total, table: table, order: _aiOrderPublic(_aiRowToOrder(row)) };
 }
 
@@ -730,8 +780,7 @@ function _aiUpdateOrder(ss, orderId, changes) {
     row[9] = cust.phone;
   }
   sh.getRange(f.row, 1, 1, AI.ORDER_COLS).setValues([row]);
-  CacheService.getScriptCache().remove('ai_cstats');
-  if (oldPhone || _aiPhone(row[9])) _aiSyncCustomers(ss);
+  _aiDirty(!!(oldPhone || _aiPhone(row[9])));
   return { success: true, kind: 'edit', order: _aiOrderPublic(_aiRowToOrder(row)) };
 }
 
@@ -742,10 +791,7 @@ function _aiWriteStatus(ss, orderId, key) {
   if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
   var wasCancelled = _aiStatusKey(f.data[6]) === 'cancelled';
   sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
-  if (key === 'cancelled' || wasCancelled) {
-    CacheService.getScriptCache().remove('ai_cstats');
-    if (_aiPhone(sh.getRange(f.row, 10).getValue())) _aiSyncCustomers(ss);
-  }
+  _aiDirty((key === 'cancelled' || wasCancelled) && !!_aiPhone(f.data[9]));
   return { success: true, kind: 'status', orderId: f.data[0], status: key, statusLabel: AI_STATUS[key] };
 }
 
@@ -895,6 +941,7 @@ function _aiMenuSave(ss, item) {
   }
   sh.getRange(row, 1, 1, 13).setValues([values]);
   _aiClearMenuCache();
+  _aiDirty();
   // لو الاسم اتغير، التثبيت يمشي مع الاسم الجديد
   if (existing && existing.name !== name) {
     var pins = _aiGetPins().map(function(p) { return p === existing.name ? name : p; });
@@ -995,7 +1042,7 @@ function _aiMenuDiff(before, after) {
 
 // ───────────────────────── الأصناف المثبّتة والأكثر طلباً ─────────────────────────
 function _aiGetPins() {
-  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('AI_PINS') || '[]'); }
+  try { return JSON.parse(_aiProp('AI_PINS') || '[]'); }
   catch (e) { return []; }
 }
 
@@ -1038,15 +1085,24 @@ function _aiFindOrderRow(sh, orderId) {
   var last = sh.getLastRow();
   if (last < AI.ORDERS_FIRST_ROW) return null;
   var n = last - AI.ORDERS_FIRST_ROW + 1;
-  var rows = sh.getRange(AI.ORDERS_FIRST_ROW, 1, n, 7).getValues();
+  var ids = sh.getRange(AI.ORDERS_FIRST_ROW, 1, n, 1).getValues();
+  var want = String(orderId).trim();
   for (var i = n - 1; i >= 0; i--) {
-    if (String(rows[i][0]) === String(orderId)) return { row: AI.ORDERS_FIRST_ROW + i, data: rows[i] };
+    if (String(ids[i][0]) === want) {
+      var row = AI.ORDERS_FIRST_ROW + i;
+      return { row: row, data: sh.getRange(row, 1, 1, AI.ORDER_COLS).getValues()[0] };
+    }
   }
   return null;
 }
 
+var _AI_STATUS_PREFIX = null;
 function _aiStatusKey(text) {
-  for (var k in AI_STATUS) if (String(text).indexOf(AI_STATUS[k].replace(/\s*\S+$/, '')) === 0) return k;
+  if (!_AI_STATUS_PREFIX) {
+    _AI_STATUS_PREFIX = Object.keys(AI_STATUS).map(function(k) { return [k, AI_STATUS[k].replace(/\s*\S+$/, '')]; });
+  }
+  var t = String(text);
+  for (var i = 0; i < _AI_STATUS_PREFIX.length; i++) if (t.indexOf(_AI_STATUS_PREFIX[i][1]) === 0) return _AI_STATUS_PREFIX[i][0];
   return '';
 }
 
@@ -1075,6 +1131,13 @@ function _aiRowToOrder(r) {
 }
 
 function _aiReadOrders(ss, maxRows) {
+  var all = _AI_MEMO.orders_all;
+  if (all) return maxRows && all.length > maxRows ? all.slice(all.length - maxRows) : all;
+  if (!maxRows) return _aiMemo('orders_all', function() { return _aiReadOrderRows(ss); });
+  return _aiMemo('orders_' + maxRows, function() { return _aiReadOrderRows(ss, maxRows); });
+}
+
+function _aiReadOrderRows(ss, maxRows) {
   var sh = ss.getSheetByName(SH.ORDERS);
   if (!sh) return [];
   var last = sh.getLastRow();
@@ -1087,9 +1150,8 @@ function _aiReadOrders(ss, maxRows) {
 }
 
 function _aiOrderPublic(o) {
-  var tz = Session.getScriptTimeZone();
   return {
-    id: o.id, time: Utilities.formatDate(o.time, tz, 'yyyy-MM-dd HH:mm'),
+    id: o.id, time: _aiStamp(o.time),
     minutes: Math.max(0, Math.round((Date.now() - o.time.getTime()) / 60000)),
     table: o.table, lines: o.lines, itemsText: o.itemsText, note: o.note,
     total: o.total, status: o.key || o.status, internalNote: o.internalNote,
@@ -1134,7 +1196,8 @@ function _aiOrdersList(ss, f) {
 function _aiDay(str) { var p = String(str).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
 function _aiAddDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
 function _aiToday() {
-  return _aiDay(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'));
+  var d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
 function _aiRange(args) {
@@ -1181,7 +1244,6 @@ function _aiAnalyze(ss, q) {
   rows.forEach(function(m) { priceOf[m.name] = m.price; catOf[m.name] = m.category; });
   var groupBy = q.group_by || 'none';
   var metric = q.metric || (groupBy === 'item' || groupBy === 'category' ? 'qty' : 'revenue');
-  var tz = Session.getScriptTimeZone();
   if (groupBy === 'customer') all.forEach(function(o) { if (o.customerPhone && o.customerName) custName[o.customerPhone] = o.customerName; });
 
   var itemNeedles = (q.items || []).map(_aiNorm).filter(String);
@@ -1192,9 +1254,11 @@ function _aiAnalyze(ss, q) {
     if (o.time < range.from || o.time >= range.to) return false;
     if (!q.include_cancelled && o.key === 'cancelled') return false;
     if (q.weekdays && q.weekdays.length && q.weekdays.indexOf(o.time.getDay()) === -1) return false;
-    var h = Number(Utilities.formatDate(o.time, tz, 'H'));
-    if (q.hour_from != null && h < q.hour_from) return false;
-    if (q.hour_to != null && h > q.hour_to) return false;
+    if (q.hour_from != null || q.hour_to != null) {
+      var h = o.time.getHours();
+      if (q.hour_from != null && h < q.hour_from) return false;
+      if (q.hour_to != null && h > q.hour_to) return false;
+    }
     if (q.tables && q.tables.length && q.tables.map(String).indexOf(o.table) === -1) return false;
     return true;
   }
@@ -1206,9 +1270,9 @@ function _aiAnalyze(ss, q) {
   }
   function keyOf(o, l) {
     switch (groupBy) {
-      case 'day':      return Utilities.formatDate(o.time, tz, 'yyyy-MM-dd');
+      case 'day':      return _aiYmd(o.time);
       case 'weekday':  return String(o.time.getDay());
-      case 'hour':     return Utilities.formatDate(o.time, tz, 'HH');
+      case 'hour':     return _aiPad(o.time.getHours());
       case 'item':     return l.name;
       case 'category': return l.category || catOf[l.name] || 'غير معروف';
       case 'table':    return o.table;
@@ -1292,13 +1356,14 @@ function _aiAnalyze(ss, q) {
   return {
     kind: 'analysis',
     period: r.label,
-    from: Utilities.formatDate(r.from, tz, 'yyyy-MM-dd'),
-    to: Utilities.formatDate(_aiAddDays(r.to, -1), tz, 'yyyy-MM-dd'),
+    from: _aiYmd(r.from),
+    to: _aiYmd(_aiAddDays(r.to, -1)),
     compare_label: cmp ? cmp.label : null,
     group_by: groupBy, metric: metric, filters: filtersText,
     totals: cur.totals, compare_totals: prev ? prev.totals : null,
     rows: groupBy === 'none' ? [] : out,
     revenue_is_estimate: lineLevel,
+    note: groupBy === 'customer' && !out.length ? 'مفيش ولا أوردر في الفترة دي متسجل عليه موبايل عميل. العملاء بيتسجلوا لما الكاشير يكتب الموبايل مع الأوردر.' : undefined,
   };
 }
 
@@ -1330,6 +1395,42 @@ function _aiDashboard(ss, range) {
 
 // ───────────────────────── اللوحة اللايف ─────────────────────────
 function _aiLive(ss, role) {
+  _aiMaybeSyncCustomers(ss);
+  var cache = CacheService.getScriptCache();
+  var ck = 'ai_live_' + role;
+  var hit = cache.get(ck);
+  if (hit) return JSON.parse(hit);
+  var out = _aiBuildLive(ss, role);
+  try { cache.put(ck, JSON.stringify(out), AI.LIVE_CACHE_SEC); } catch (e) { /* كبير */ }
+  return out;
+}
+
+// شيت العملاء مش لازم يتحدث مع كل أوردر (الأرقام بتتحسب من الطلبات نفسها)،
+// فبيتحدث هنا في الخلفية مع تحديث اللايف، مرة كل دقيقتين بالكتير ولو فيه تغيير بس
+function _aiMaybeSyncCustomers(ss) {
+  var cache = CacheService.getScriptCache();
+  if (!cache.get('ai_csync') || cache.get('ai_csync_at')) return;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(500)) return;
+  try {
+    cache.put('ai_csync_at', '1', AI.CUSTOMER_SYNC_SEC);
+    _aiSyncCustomers(ss);
+    cache.remove('ai_csync');
+  } catch (e) {
+    console.warn('customers sync: ' + e.message);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// للتشغيل اليدوي من المحرر لو عايز تحدّث شيت العملاء دلوقتي
+function syncCustomersNow() {
+  var n = _aiSyncCustomers(SpreadsheetApp.getActiveSpreadsheet());
+  CacheService.getScriptCache().remove('ai_csync');
+  Logger.log('شيت العملاء اتحدث: ' + n + ' عميل');
+}
+
+function _aiBuildLive(ss, role) {
   var now = new Date();
   var recent = _aiReadOrders(ss, AI.LIVE_SCAN_ROWS);
   var r = _aiRange({ period: 'today' });
@@ -1344,7 +1445,7 @@ function _aiLive(ss, role) {
   return {
     success: true,
     role: role,
-    updatedAt: Utilities.formatDate(now, Session.getScriptTimeZone(), 'HH:mm:ss'),
+    updatedAt: _aiPad(now.getHours()) + ':' + _aiPad(now.getMinutes()) + ':' + _aiPad(now.getSeconds()),
     kpis: {
       revenue: owner ? revenue : null,
       orders: valid.length,
@@ -1486,11 +1587,10 @@ function _aiSyncCustomers(ss) {
 }
 
 function _aiCustomerPublic(c, role, notes) {
-  var tz = Session.getScriptTimeZone();
   var out = {
     phone: c.phone, name: c.name, orders: c.orders, favorite: c.favorite, cancelled: c.cancelled,
-    first: c.first ? Utilities.formatDate(new Date(c.first), tz, 'yyyy-MM-dd') : '',
-    last: c.last ? Utilities.formatDate(new Date(c.last), tz, 'yyyy-MM-dd HH:mm') : '',
+    first: c.first ? _aiYmd(new Date(c.first)) : '',
+    last: c.last ? _aiStamp(new Date(c.last)) : '',
     daysAgo: c.last ? Math.floor((Date.now() - c.last) / 86400000) : null,
     notes: notes || '',
   };
@@ -1573,10 +1673,9 @@ function _aiFindCustomerTool(ctx, args) {
 
 // ───────────────────────── ملخص اليوم ─────────────────────────
 function _aiBrief(ss, day, fresh) {
-  var tz = Session.getScriptTimeZone();
   var period = day === 'today' ? 'today' : 'yesterday';
   var r = _aiRange({ period: period });
-  var dateKey = Utilities.formatDate(r.from, tz, 'yyyy-MM-dd');
+  var dateKey = _aiYmd(r.from);
   var cache = CacheService.getScriptCache();
   var ck = 'ai_brief_' + dateKey;
   if (!fresh && period === 'yesterday') {
@@ -1610,7 +1709,7 @@ function _aiBrief(ss, day, fresh) {
 
 // الـ AI بيكتب جملتين بس من الأرقام الجاهزة، ومش بيحسب حاجة بنفسه
 function _aiBriefInsight(b) {
-  var key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  var key = _aiProp('GEMINI_API_KEY');
   if (!key || !b.totals.orders) return '';
   var data = {
     اليوم: b.label, الإيراد: b.totals.revenue, الطلبات: b.totals.orders, المتوسط: b.totals.avg,
@@ -1632,9 +1731,10 @@ function _aiBriefInsight(b) {
 
 // للتشغيل اليومي: setupDailyBrief بيعمل trigger يبعت ملخص امبارح على الإيميل
 function sendDailyBrief() {
+  _AI_MEMO = {};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var b = _aiBrief(ss, 'yesterday', true);
-  var to = PropertiesService.getScriptProperties().getProperty('BRIEF_EMAIL') || Session.getEffectiveUser().getEmail();
+  var to = _aiProp('BRIEF_EMAIL') || Session.getEffectiveUser().getEmail();
   if (!to) return;
   MailApp.sendEmail({
     to: to,
@@ -1706,4 +1806,51 @@ function _aiUploadImage(img) {
     return { error: 'الصورة اترفعت على Drive بس مش قادر أخليها ظاهرة للناس: ' + e.message };
   }
   return { success: true, url: 'https://lh3.googleusercontent.com/d/' + file.getId() + '=w1000', fileId: file.getId() };
+}
+
+// ───────────────────────── تعديلات إيد في الشيت ─────────────────────────
+// لو حد عدّل المنيو أو الطلبات من الشيت نفسه، الكاش بيتمسح عشان اللوحة والمنيو يشوفوا التغيير على طول
+function onEdit(e) {
+  try {
+    var name = e && e.range ? e.range.getSheet().getName() : '';
+    var cache = CacheService.getScriptCache();
+    if (name === SH.MENU) cache.removeAll(['ai_menu', 'ai_popular', 'menu_json']);
+    else if (name === SH.ORDERS) {
+      cache.removeAll(['ai_live_owner', 'ai_live_cashier', 'ai_cstats']);
+      cache.put('ai_csync', '1', 21600);
+    }
+  } catch (err) { /* simple trigger: مفيش حاجة نعملها */ }
+}
+
+// ───────────────────────── أوردرات منيو الزبون (QR) ─────────────────────────
+// السعر بيتحسب هنا من شيت المنيو (مش من موبايل الزبون)، والرقم بيتاخد جوه قفل عشان ميتكررش
+function _aiSubmitCustomerOrder(ss, payload) {
+  _AI_MEMO = {};
+  var reqLines = (payload.items || []).map(function(it) {
+    var parsed = _aiParseItems((Number(it.qty) || 1) + '× ' + String(it.name || ''))[0] || {};
+    return { name: parsed.name || String(it.name || ''), size: it.variant != null ? String(it.variant) : (parsed.size || ''), qty: Number(it.qty) || 1, clientPrice: Number(it.price) || 0 };
+  }).filter(function(l) { return l.name && l.qty > 0; });
+  if (!reqLines.length) return { error: 'السلة فاضية.' };
+
+  return _aiLocked(function() {
+    var sh = ss.getSheetByName(SH.ORDERS);
+    if (!sh) return { error: 'Orders sheet not found. Run setupDatabase() first.' };
+    var priced = _aiPriceLines(_aiMenu(ss), reqLines);
+    var lines, total, internal = '';
+    if (!priced.problems.length) {
+      lines = priced.lines;
+      total = lines.reduce(function(s, l) { return s + l.total; }, 0);
+    } else {
+      // صنف مش لاقيينه في المنيو (اتشال أو اتغير اسمه): الأوردر بيتسجل برضه، بس بعلامة للكاشير يراجع السعر
+      lines = reqLines.map(function(l) { return { name: l.name, size: l.size, qty: l.qty, category: '', total: l.clientPrice * l.qty }; });
+      total = Math.round(Number(payload.total) || lines.reduce(function(s, l) { return s + l.total; }, 0));
+      internal = '⚠️ راجع السعر: ' + priced.problems.map(function(p) { return p.requested; }).join('، ');
+    }
+    var id = _aiNextOrderId(sh);
+    var table = String(payload.table || '').trim() || '1';
+    sh.appendRow([id, new Date(), table, _aiItemsString(lines), String(payload.note || '').trim().slice(0, 300), total, AI_STATUS.new, internal]);
+    sh.setRowHeight(sh.getLastRow(), 34);
+    _aiDirty();
+    return { success: true, orderId: id, total: total };
+  });
 }

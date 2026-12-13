@@ -525,7 +525,15 @@ function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || '';
   var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-  if (action === 'getMenu')  return _serveMenu(ss);
+  // المنيو بيتخزن دقيقة في الكاش عشان يفتح بسرعة للزباين (أي تعديل من اللوحة أو الشيت بيمسحه)
+  if (action === 'getMenu') {
+    var cache = CacheService.getScriptCache();
+    var hit = cache.get('menu_json');
+    if (hit) return ContentService.createTextOutput(hit).setMimeType(ContentService.MimeType.JSON);
+    var out = _serveMenu(ss);
+    try { cache.put('menu_json', out.getContent(), 60); } catch (err) { /* أكبر من حد الكاش */ }
+    return out;
+  }
   if (action === 'getAll')   return _json({ categories: JSON.parse(_serveMenu(ss).getContent()).categories });
   return _json({ error: 'Use ?action=getMenu or ?action=getAll' });
 }
@@ -542,38 +550,9 @@ function doPost(e) {
   return _json({ error: 'Unknown action: ' + payload.action });
 }
 
+// السعر بيتحسب على السيرفر من شيت المنيو، ورقم الأوردر بيتاخد جوه قفل (التفاصيل في assistant.gs)
 function _handleSubmitOrder(ss, payload) {
-  var sh = ss.getSheetByName(SH.ORDERS);
-  if (!sh) return _json({ error: 'Orders sheet not found. Run setupDatabase() first.' });
-
-  var lastRow = sh.getLastRow();
-  var newId = 1001;
-  if (lastRow > 3) {
-    var lastId = sh.getRange(lastRow, 1).getValue();
-    if (!isNaN(lastId) && lastId !== '') newId = Number(lastId) + 1;
-  }
-
-  var itemsStr = (payload.items || []).map(function(item) {
-    var t = item.qty + '× ' + item.name;
-    if (item.variant) t += ' (' + item.variant + ')';
-    return t;
-  }).join('\n');
-
-  sh.appendRow([
-    newId,
-    new Date(),
-    payload.table || '1',
-    itemsStr,
-    payload.note || '',
-    Number(payload.total) || 0,
-    'جديد 🔴',
-    '',
-  ]);
-
-  var newRow = sh.getLastRow();
-  sh.setRowHeight(newRow, 34);
-
-  return _json({ success: true, orderId: newId });
+  return _json(_aiSubmitCustomerOrder(ss, payload));
 }
 
 function _handleUpdateStatus(ss, payload) {
@@ -584,6 +563,7 @@ function _handleUpdateStatus(ss, payload) {
   for (var i = 0; i < data.length; i++) {
     if (String(data[i][0]) === String(payload.orderId)) {
       sh.getRange(i + 4, 7).setValue(payload.status);
+      if (typeof _aiDirty === 'function') _aiDirty();
       return _json({ success: true, orderId: payload.orderId, status: payload.status });
     }
   }
