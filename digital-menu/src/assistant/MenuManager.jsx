@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
-import { Eye, EyeOff, ImageIcon, Loader2, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
-import { money, norm } from './lib';
+import { useMemo, useRef, useState } from 'react';
+import { Eye, EyeOff, ImageIcon, ImageUp, Loader2, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
+import { money, norm, shrinkImage } from './lib';
 import { Drawer, Empty, Seg, Thumb } from './ui';
 import Select from './Select';
 
@@ -14,12 +14,31 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
     sizes: (item.sizes || []).map((s) => ({ ...s })),
   }));
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState('');
+  const fileRef = useRef(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   const setSize = (i, k, v) => setF({ ...f, sizes: f.sizes.map((s, j) => (j === i ? { ...s, [k]: v } : s)) });
 
   const d = Math.max(0, Math.min(90, Number(f.discount) || 0));
   const after = (p) => Math.round((Number(p) || 0) * (1 - d / 100));
+
+  // الصورة بتتصغّر على الجهاز الأول، وبعدين تترفع على Drive وترجع بلينك
+  const upload = async (file) => {
+    if (!file) return;
+    setUploading(true); setErr('');
+    try {
+      const img = await shrinkImage(file);
+      const r = await request({ action: 'assistantUploadImage', image: { ...img, name: f.name || 'صنف' } });
+      if (r.success) setF((x) => ({ ...x, image: r.url }));
+      else setErr(r.error || 'محصلش الرفع.');
+    } catch {
+      setErr('مش قادر أقرا الصورة دي. جرّب JPG أو PNG.');
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
 
   const save = async () => {
     setSaving(true); setErr('');
@@ -44,7 +63,7 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
         <>
           {err && <div className="ax-banner ax-banner--err">{err}</div>}
           <div className="ax-editor__btns">
-            <button className="ax-btn ax-btn--primary" onClick={save} disabled={saving || !f.name.trim() || !(Number(f.price) > 0) || !f.category}>
+            <button className="ax-btn ax-btn--primary" onClick={save} disabled={saving || uploading || !f.name.trim() || !(Number(f.price) > 0) || !f.category}>
               {saving && <Loader2 size={18} className="ax-spin" />} {isNew ? 'ضيف للمنيو' : 'احفظ'}
             </button>
             <button className="ax-btn ax-btn--quiet" onClick={onClose}>إلغاء</button>
@@ -92,11 +111,26 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
           <span>الوصف <small>(بيظهر للزبون تحت اسم الصنف)</small></span>
           <span className="ax-box ax-box--area"><textarea rows={2} value={f.description} onChange={set('description')} placeholder="اختياري" /></span>
         </label>
-        <label className="ax-form__f">
-          <span>الصورة <small>(لينك أو مسار زي /Images/koshary.jpg)</small></span>
-          <span className="ax-box"><ImageIcon size={16} className="ax-box__icon" /><input dir="ltr" value={f.image} onChange={set('image')} placeholder="/Images/…" /></span>
-        </label>
-        {f.image && <img className="ax-form__img" src={f.image} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+        <div className="ax-form__f">
+          <span>الصورة <small>(بتظهر للزبون في المنيو)</small></span>
+          <div className={`ax-upload${f.image ? ' has-img' : ''}`}>
+            {f.image ? (
+              <img src={f.image} alt="" onError={(e) => { e.currentTarget.style.opacity = '0.15'; }} />
+            ) : (
+              <span className="ax-upload__empty"><ImageIcon size={26} /> مفيش صورة</span>
+            )}
+            <div className="ax-upload__actions">
+              <button type="button" className="ax-btn ax-btn--ghost" onClick={() => fileRef.current?.click()} disabled={uploading}>
+                {uploading ? <><Loader2 size={16} className="ax-spin" /> بيرفع…</> : <><ImageUp size={16} /> {f.image ? 'غيّر الصورة' : 'ارفع من الجهاز'}</>}
+              </button>
+              {f.image && !uploading && (
+                <button type="button" className="ax-btn ax-btn--ghost" onClick={() => setF({ ...f, image: '' })}><Trash2 size={15} /> شيلها</button>
+              )}
+            </div>
+            <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => upload(e.target.files?.[0])} />
+          </div>
+          <span className="ax-box ax-box--sm"><ImageIcon size={15} className="ax-box__icon" /><input dir="ltr" value={f.image} onChange={set('image')} placeholder="أو حط لينك صورة" /></span>
+        </div>
         <label className="ax-switch">
           <input type="checkbox" checked={!f.hidden} onChange={(e) => setF({ ...f, hidden: !e.target.checked })} />
           <i /> {f.hidden ? 'مخفي من المنيو' : 'ظاهر في المنيو'}

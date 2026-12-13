@@ -529,6 +529,12 @@ function ItemCard({ item, delay, onItemClick, onAddEffect, category }) {
   return (
     <article className="item-card" style={{ animationDelay: `${Math.min(delay * 0.05, 0.45)}s` }} onClick={handleCardClick}>
       <div className="item-card__main">
+        {item.image && (
+          <img
+            className="item-card__photo" src={item.image} alt={item.name} loading="lazy"
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+        )}
         <div className="item-card__info">
           <h3 className="item-card__name">{item.name}</h3>
           {item.description && <p className="item-card__desc">{item.description}</p>}

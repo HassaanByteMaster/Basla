@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ACTIVE_KEYS, LIVE_POLL_MS, MAX_RECORD_SEC, blobToBase64, callApi, netError, pickMime } from './lib';
+import { ACTIVE_KEYS, BOOT_KEY, LIVE_POLL_MS, MAX_RECORD_SEC, blobToBase64, callApi, isNetworkFail, local, netError, outbox, pickMime } from './lib';
 
 export function useRecorder(onAudio, onError) {
   const [recording, setRecording] = useState(false);
@@ -64,20 +64,37 @@ export function useRecorder(onAudio, onError) {
   return { recording, seconds, start, stop };
 }
 
+// مفتاح بسيط للكاش عشان منيو باسورد ميظهرش لباسورد تاني (مش للحماية)
+const pinKey = (pin) => [...String(pin)].reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 7).toString(36);
+function cachedBoot(pin) {
+  try {
+    const c = JSON.parse(local.get(BOOT_KEY) || 'null');
+    return c && c.k === pinKey(pin) ? { ...c.boot, fromCache: true } : null;
+  } catch { return null; }
+}
+
 // بيانات أول تحميل: الدور والمنيو والأقسام والأكثر طلباً والمثبّت
+// بتتحفظ على الجهاز، فلو النت فاصل والصفحة اتفتحت تاني الكاشير يقدر يكمل شغل
 export function useBoot(pin, initial, onAuthFail) {
-  const [boot, setBoot] = useState(initial);
+  const [boot, setBoot] = useState(() => initial || cachedBoot(pin));
   const refresh = useCallback(async () => {
     if (!pin) return;
     try {
       const r = await callApi({ action: 'assistantBootstrap', pin });
       if (r.code === 'AUTH') { onAuthFail(); return; }
-      if (r.success) setBoot(r);
+      if (r.success) {
+        setBoot(r);
+        local.set(BOOT_KEY, JSON.stringify({ k: pinKey(pin), boot: r }));
+      }
     } catch { /* هيتجرب تاني مع أول تحديث */ }
   }, [pin, onAuthFail]);
 
   useEffect(() => {
-    if (boot || !pin) return undefined;
+    if (initial?.success) local.set(BOOT_KEY, JSON.stringify({ k: pinKey(pin), boot: initial }));
+  }, [initial, pin]);
+
+  useEffect(() => {
+    if ((boot && !boot.fromCache) || !pin) return undefined;
     const t = setTimeout(refresh, 0);
     return () => clearTimeout(t);
   }, [boot, pin, refresh]);
@@ -153,9 +170,58 @@ export function useRequest(pin, onAuthFail) {
       if (r.code === 'AUTH') { onAuthFail(); return { error: 'الباسورد اتغير. ادخل تاني.' }; }
       return r;
     } catch (e) {
-      return { error: netError(e) };
+      return { error: netError(e), network: isNetworkFail(e) };
     }
   }, [pin, onAuthFail]);
+}
+
+// الأوردرات اللي اتسجلت والنت فاصل: بتتبعت لوحدها أول ما النت يرجع (نفس clientId، فمش بتتكرر)
+export function useOutbox(request, onSent) {
+  const [items, setItems] = useState(() => outbox.all());
+  const busy = useRef(false);
+  const sentCb = useRef(onSent);
+  useEffect(() => { sentCb.current = onSent; });
+
+  const flush = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      for (const it of outbox.all()) {
+        if (it.status === 'failed') continue;
+        const r = await request({ action: 'assistantCreateOrder', clientId: it.clientId, table: it.table, note: it.note, lines: it.payload, customer: it.customer });
+        if (r.success) { outbox.remove(it.clientId); sentCb.current?.(r, it); }
+        else if (r.network) break;
+        else outbox.patch(it.clientId, { status: 'failed', error: r.error || 'السيرفر رفض الأوردر' });
+      }
+    } finally {
+      busy.current = false;
+      setItems(outbox.all());
+    }
+  }, [request]);
+
+  useEffect(() => {
+    const first = setTimeout(flush, 1500);
+    const t = setInterval(flush, 20000);
+    window.addEventListener('online', flush);
+    return () => { clearTimeout(first); clearInterval(t); window.removeEventListener('online', flush); };
+  }, [flush]);
+
+  const add = useCallback((item) => { const list = outbox.add(item); setItems(list); return list[list.length - 1]; }, []);
+  const remove = useCallback((id) => setItems(outbox.remove(id)), []);
+  const retry = useCallback((id) => { setItems(outbox.patch(id, { status: 'pending', error: '' })); setTimeout(flush, 0); }, [flush]);
+  return { items, add, remove, retry, flush };
+}
+
+export function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
+  return online;
 }
 
 // ضغطة طويلة (أو كليك يمين) بتفتح اختيار الحجم، والضغطة العادية بتضيف على طول

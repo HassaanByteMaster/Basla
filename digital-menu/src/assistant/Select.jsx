@@ -9,7 +9,7 @@ const ROW = 42;
 // وبتشتغل بالكيبورد (الأسهم و Enter و Esc وأول حرف)
 export default function Select({
   value, onChange, options, placeholder = 'اختار', size = 'md', variant = '', block = false,
-  ariaLabel, icon, minWidth = 190, className = '',
+  ariaLabel, icon, minWidth = 190, className = '', trigger, title,
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -103,19 +103,23 @@ export default function Select({
     if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); show(); }
   };
 
-  const cls = ['ax-dd', `ax-dd--${size}`, variant && `ax-dd--${variant}`, block && 'ax-dd--block', open && 'is-open', className].filter(Boolean).join(' ');
+  const cls = trigger
+    ? [className, open && 'is-open'].filter(Boolean).join(' ')
+    : ['ax-dd', `ax-dd--${size}`, variant && `ax-dd--${variant}`, block && 'ax-dd--block', open && 'is-open', className].filter(Boolean).join(' ');
 
   return (
     <>
       <button
-        ref={btn} type="button" className={cls} aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel}
-        onClick={() => (open ? hide() : show())} onKeyDown={onBtnKey}
+        ref={btn} type="button" className={cls} aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel} title={title}
+        onClick={(e) => { e.stopPropagation(); if (open) hide(); else show(); }} onKeyDown={onBtnKey}
       >
+        {trigger || <>
         {icon}
         {current?.tone && <i className={`ax-dd__dot is-${current.tone}`} />}
         <span className={`ax-dd__val${current ? '' : ' is-ph'}`}>{current ? current.label : placeholder}</span>
         {current?.hint != null && <small className="ax-dd__hint">{current.hint}</small>}
         <ChevronDown size={size === 'sm' ? 14 : 16} className="ax-dd__chev" />
+        </>}
       </button>
       {open && pos && createPortal(
         <ul
@@ -130,7 +134,7 @@ export default function Select({
               onPointerEnter={() => !o.disabled && setActive(i)}
               onClick={() => choose(o)}
             >
-              <span className="ax-opt__check">{o.value === value && <Check size={15} strokeWidth={2.6} />}</span>
+              <span className="ax-opt__check">{o.icon || (o.value === value && <Check size={15} strokeWidth={2.6} />)}</span>
               {o.tone && <i className={`ax-dd__dot is-${o.tone}`} />}
               <span className="ax-opt__label">{o.label}{o.sub && <small>{o.sub}</small>}</span>
               {o.hint != null && <span className="ax-opt__hint">{o.hint}</span>}

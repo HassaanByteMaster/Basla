@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════
- *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v3
+ *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v4
  * ═══════════════════════════════════════════════════════════
  *  انسخ الملف ده كملف (assistant.gs) في نفس مشروع Apps Script
  *  بتاع google-apps-script.js. بيستخدم SH و CAT_MAP و _serveMenu و _json.
@@ -11,7 +11,8 @@
  *      ASSISTANT_PIN    = باسورد صاحب المطعم (كل الصلاحيات)
  *      CASHIER_PIN      = (اختياري) باسورد الكاشير: لايف، وكاشير، وطلبات بس
  *      GEMINI_MODEL     = (اختياري) اسم الموديل، الافتراضي تحت
- *    شغّل authorizeAssistant مرة من المحرر ووافق على الصلاحيات
+ *    شغّل authorizeAssistant مرة من المحرر ووافق على الصلاحيات (Gemini و Drive للصور والإيميل للملخص)
+ *    (اختياري) شغّل setupDailyBrief مرة عشان يوصلك ملخص امبارح على الإيميل كل يوم الصبح
  *    وبعدين: Deploy ← Manage deployments ← Edit ← New version
  *
  *  التعديلات من الشات بتطلع «كارت» لازم يتأكد. التعديلات من شاشات اللوحة
@@ -39,6 +40,11 @@ var AI = {
   POPULAR_COUNT: 12,
   HIDDEN: '✗ مخفي',
   SHOWN: '✓ متوفر',
+  ORDER_COLS: 10,          // A..H زي ما هي + I اسم العميل + J موبايل العميل
+  CUSTOMERS_SHEET: '👥 العملاء',
+  MAX_IMAGE_B64: 6 * 1024 * 1024,
+  IMG_FOLDER_NAME: 'صور منيو بصلة مصر',
+  BRIEF_HOUR: 9,
 };
 
 // (مكتوبة هنا مباشرة ومش من STATUSES، عشان ترتيب تحميل الملفات في Apps Script ميأثرش)
@@ -52,6 +58,8 @@ var AI_WEEKDAYS = ['الأحد', 'الاتنين', 'التلات', 'الأربع
 // شغّلها مرة واحدة من المحرر (Run) عشان جوجل يطلب إذن الاتصال بـ Gemini
 function authorizeAssistant() {
   UrlFetchApp.fetch('https://generativelanguage.googleapis.com/', { muteHttpExceptions: true });
+  DriveApp.getRootFolder();
+  MailApp.getRemainingDailyQuota();
   CacheService.getScriptCache().put('ai_auth_check', '1', 60);
   Logger.log('تمام، الصلاحيات اتفعّلت. اعمل New version في الـ Deploy.');
 }
@@ -73,6 +81,11 @@ var AI_ROUTES = {
   assistantPins:         { role: 'owner',   fn: function(ss, p) { return _aiSavePins(p.pins); } },
   assistantDashboard:    { role: 'owner',   fn: function(ss, p) { return _aiDashboard(ss, p.range || {}); } },
   assistantAnalyze:      { role: 'owner',   fn: function(ss, p) { return _aiAnalyze(ss, p.query || {}); } },
+  assistantCustomer:     { role: 'cashier', fn: function(ss, p, who) { return _aiCustomerLookup(ss, p.phone, who); } },
+  assistantCustomers:    { role: 'cashier', fn: function(ss, p, who) { return _aiCustomersList(ss, p.filters || {}, who); } },
+  assistantCustomerNote: { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiCustomerNote(ss, p.phone, p.note); }); } },
+  assistantBrief:        { role: 'owner',   fn: function(ss, p) { return _aiBrief(ss, p.day || 'yesterday', !!p.fresh); } },
+  assistantUploadImage:  { role: 'owner',   fn: function(ss, p) { return _aiUploadImage(p.image || {}); } },
 };
 
 function _assistantRoute(ss, payload) {
@@ -275,7 +288,8 @@ function _aiSystemPrompt(menu, role) {
     'لو الطلب مش واضح (صنف مش موجود، حجم ناقص، أوردر مش معروف) اسأل سؤال واحد محدد بالاختيارات، ومتخمّنش.',
     '',
     'الأدوات:',
-    '- prepare_order: أوردر جديد. لو مفيش طاولة اسأل، أو «تيك أواي» لو قال كده.',
+    '- prepare_order: أوردر جديد. لو مفيش طاولة اسأل، أو «تيك أواي» لو قال كده. لو قال اسم أو رقم موبايل العميل حطهم، ومتسألش عنهم لو مقالهمش.',
+    '- find_customer: بيانات عميل برقم موبايله أو اسمه: طلب كام مرة، وآخر مرة إمتى، وبيحب إيه، وآخر أوردراته. «كرر آخر أوردر لعميل» = find_customer وبعدها prepare_order بنفس الأصناف.',
     '- find_orders: تدوّر على أوردرات (برقم، أو طاولة، أو حالة، أو وقت، أو صنف). استخدمها قبل أي تعديل لو مش متأكد من رقم الأوردر.',
     '- propose_order_edit: تعديل أوردر موجود: تزويد أو شيل أصناف، أو تغيير الطاولة أو الملاحظات.',
     '- propose_status_change: تغيير حالة أوردر أو إلغاؤه.',
@@ -312,6 +326,8 @@ function _aiToolDecls(role) {
           table: { type: 'string', description: 'رقم الطاولة، أو "تيك أواي"' },
           items: itemsSchema,
           note: { type: 'string', description: 'ملاحظات للمطبخ' },
+          customer_name: { type: 'string', description: 'اسم العميل لو اتقال' },
+          customer_phone: { type: 'string', description: 'موبايل العميل لو اتقال' },
         },
         required: ['items'],
       },
@@ -329,6 +345,14 @@ function _aiToolDecls(role) {
           period: { type: 'string', enum: ['today', 'yesterday', 'last_7_days', 'this_month'] },
           limit: { type: 'integer', description: 'الافتراضي 10' },
         },
+      },
+    },
+    {
+      name: 'find_customer',
+      description: 'يجيب بيانات عميل وآخر أوردراته برقم الموبايل أو جزء من الاسم.',
+      parameters: {
+        type: 'object',
+        properties: { phone: { type: 'string' }, name: { type: 'string' } },
       },
     },
     {
@@ -387,14 +411,14 @@ function _aiToolDecls(role) {
     });
     tools.push({
       name: 'analyze',
-      description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
+      description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. group_by customer = أحسن العملاء (الطلبات اللي فيها موبايل بس). أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
       parameters: {
         type: 'object',
         properties: {
           period: { type: 'string', enum: ['today', 'yesterday', 'this_week', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'custom', 'all'] },
           from: { type: 'string', description: 'yyyy-MM-dd لو custom' },
           to: { type: 'string', description: 'yyyy-MM-dd شامل لو custom' },
-          group_by: { type: 'string', enum: ['none', 'day', 'weekday', 'hour', 'item', 'category', 'table', 'status'] },
+          group_by: { type: 'string', enum: ['none', 'day', 'weekday', 'hour', 'item', 'category', 'table', 'status', 'customer'] },
           metric: { type: 'string', enum: ['revenue', 'orders', 'qty', 'avg'] },
           compare: { type: 'string', enum: ['none', 'previous_period', 'same_period_last_week'] },
           weekdays: { type: 'array', items: { type: 'integer' }, description: '0=الأحد ... 6=السبت' },
@@ -420,6 +444,7 @@ function _aiRunTool(ctx, name, args) {
   switch (name) {
     case 'prepare_order':         return _aiToolOrder(ctx, args);
     case 'find_orders':           return _aiFindOrdersTool(ctx, args);
+    case 'find_customer':         return _aiFindCustomerTool(ctx, args);
     case 'propose_order_edit':    return _aiToolOrderEdit(ctx, args);
     case 'propose_status_change': return _aiToolStatus(ctx, args);
     case 'propose_menu_change':   return owner ? _aiToolMenu(ctx, args) : { error: 'لصاحب المطعم بس' };
@@ -458,7 +483,9 @@ function _aiConfirm(ss, payload, role) {
     var act = JSON.parse(raw);
     var out;
     if (act.type === 'order') {
-      out = _aiCommitOrder(ss, payload.edits || { table: act.table, note: act.note, lines: act.lines });
+      var data = payload.edits || { table: act.table, note: act.note, lines: act.lines };
+      if (!data.customer) data.customer = act.customer;
+      out = _aiCommitOrder(ss, data);
     } else if (act.type === 'edit') {
       out = _aiUpdateOrder(ss, act.orderId, payload.edits ? { lines: payload.edits.lines, table: payload.edits.table, note: payload.edits.note } : act.changes);
     } else if (act.type === 'status') {
@@ -640,15 +667,20 @@ function _aiCommitOrder(ss, data, source) {
   }
   if (!priced.lines.length) return { error: 'الأوردر فاضي.' };
   var table = String(data.table || '').trim() || 'غير محدد';
+  var cust = _aiCleanCustomer(data.customer);
+  if (cust.error) return { error: cust.error };
 
   var sh = ss.getSheetByName(SH.ORDERS);
   if (!sh) return { error: 'شيت الطلبات مش موجود.' };
+  _aiEnsureOrderCols(sh);
   var id = _aiNextOrderId(sh);
   var total = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
-  sh.appendRow([id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, source || 'سجّله المساعد']);
+  var row = [id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, source || 'سجّله المساعد', cust.name, cust.phone];
+  sh.appendRow(row);
   sh.setRowHeight(sh.getLastRow(), 34);
-  CacheService.getScriptCache().remove('ai_popular');
-  return { success: true, kind: 'order', orderId: id, total: total, table: table };
+  CacheService.getScriptCache().removeAll(['ai_popular', 'ai_cstats']);
+  if (cust.phone) _aiSyncCustomers(ss);
+  return { success: true, kind: 'order', orderId: id, total: total, table: table, order: _aiOrderPublic(_aiRowToOrder(row)) };
 }
 
 // من شاشة الكاشير: clientId بيمنع تسجيل نفس الأوردر مرتين لو الطلب اتبعت تاني
@@ -656,7 +688,7 @@ function _aiCreateOrderDirect(ss, p) {
   var cache = CacheService.getScriptCache();
   var cid = p.clientId ? 'ai_cid_' + String(p.clientId).slice(0, 60) : '';
   if (cid && cache.get(cid)) return JSON.parse(cache.get(cid));
-  var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines }, 'شاشة الكاشير');
+  var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines, customer: p.customer }, 'شاشة الكاشير');
   if (cid && out.success) cache.put(cid, JSON.stringify(out), 21600);
   return out;
 }
@@ -665,7 +697,9 @@ function _aiUpdateOrder(ss, orderId, changes) {
   var sh = ss.getSheetByName(SH.ORDERS);
   var f = sh && _aiFindOrderRow(sh, orderId);
   if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
-  var row = sh.getRange(f.row, 1, 1, 8).getValues()[0];
+  _aiEnsureOrderCols(sh);
+  var row = sh.getRange(f.row, 1, 1, AI.ORDER_COLS).getValues()[0];
+  var oldPhone = _aiPhone(row[9]);
 
   if (changes.lines) {
     var priced = _aiPriceLines(_aiMenu(ss), changes.lines);
@@ -689,7 +723,15 @@ function _aiUpdateOrder(ss, orderId, changes) {
     if (!AI_STATUS[changes.status]) return { error: 'حالة مش معروفة' };
     row[6] = AI_STATUS[changes.status];
   }
-  sh.getRange(f.row, 1, 1, 8).setValues([row]);
+  if (changes.customer) {
+    var cust = _aiCleanCustomer(changes.customer);
+    if (cust.error) return { error: cust.error };
+    row[8] = cust.name;
+    row[9] = cust.phone;
+  }
+  sh.getRange(f.row, 1, 1, AI.ORDER_COLS).setValues([row]);
+  CacheService.getScriptCache().remove('ai_cstats');
+  if (oldPhone || _aiPhone(row[9])) _aiSyncCustomers(ss);
   return { success: true, kind: 'edit', order: _aiOrderPublic(_aiRowToOrder(row)) };
 }
 
@@ -698,7 +740,12 @@ function _aiWriteStatus(ss, orderId, key) {
   var sh = ss.getSheetByName(SH.ORDERS);
   var f = sh && _aiFindOrderRow(sh, orderId);
   if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
+  var wasCancelled = _aiStatusKey(f.data[6]) === 'cancelled';
   sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
+  if (key === 'cancelled' || wasCancelled) {
+    CacheService.getScriptCache().remove('ai_cstats');
+    if (_aiPhone(sh.getRange(f.row, 10).getValue())) _aiSyncCustomers(ss);
+  }
   return { success: true, kind: 'status', orderId: f.data[0], status: key, statusLabel: AI_STATUS[key] };
 }
 
@@ -711,11 +758,14 @@ function _aiToolOrder(ctx, args) {
   });
   if (problems.length) return { ok: false, problems: problems, understood: lines };
   if (!lines.length) return { ok: false, problems: [{ issue: 'مفيش أصناف في الأوردر' }] };
+  var cust = _aiCleanCustomer({ name: args.customer_name, phone: args.customer_phone });
+  if (cust.error) return { ok: false, problems: [{ issue: cust.error }] };
 
   var act = _aiSaveAction(ctx, {
     type: 'order',
     table: String(args.table || '').trim() || 'غير محدد',
     note: String(args.note || '').trim(),
+    customer: cust,
     lines: lines,
     total: lines.reduce(function(s, l) { return s + l.total; }, 0),
   });
@@ -728,7 +778,7 @@ function _aiFindOrdersTool(ctx, args) {
   if (args.period) { var r = _aiRange({ period: args.period }); filters.fromDate = r.from; filters.toDate = r.to; }
   var res = _aiOrdersList(ctx.ss, filters);
   return { count: res.total, orders: res.orders.map(function(o) {
-    return { id: o.id, time: o.time, table: o.table, items: o.itemsText, note: o.note, total: o.total, status: o.status, minutes_ago: o.minutes };
+    return { id: o.id, time: o.time, table: o.table, items: o.itemsText, note: o.note, total: o.total, status: o.status, minutes_ago: o.minutes, customer: o.customerName || o.customerPhone || undefined };
   }) };
 }
 
@@ -753,7 +803,7 @@ function _aiToolOrderEdit(ctx, args) {
   var sh = ctx.ss.getSheetByName(SH.ORDERS);
   var f = sh && _aiFindOrderRow(sh, args.order_id);
   if (!f) return { ok: false, error: 'مفيش أوردر بالرقم ده: ' + args.order_id };
-  var order = _aiRowToOrder(sh.getRange(f.row, 1, 1, 8).getValues()[0]);
+  var order = _aiRowToOrder(sh.getRange(f.row, 1, 1, AI.ORDER_COLS).getValues()[0]);
   var changes = {};
   var newLines = null;
 
@@ -1020,7 +1070,7 @@ function _aiRowToOrder(r) {
   return {
     id: r[0], time: r[1], table: String(r[2]), itemsText: String(r[3] || ''), lines: _aiParseItems(r[3]),
     note: String(r[4] || ''), total: _aiMoney(r[5]), status: String(r[6] || ''), key: _aiStatusKey(r[6]),
-    internalNote: String(r[7] || ''),
+    internalNote: String(r[7] || ''), customerName: String(r[8] || '').trim(), customerPhone: _aiPhone(r[9]),
   };
 }
 
@@ -1031,7 +1081,7 @@ function _aiReadOrders(ss, maxRows) {
   if (last < AI.ORDERS_FIRST_ROW) return [];
   var start = AI.ORDERS_FIRST_ROW;
   if (maxRows && last - start + 1 > maxRows) start = last - maxRows + 1;
-  return sh.getRange(start, 1, last - start + 1, 8).getValues()
+  return sh.getRange(start, 1, last - start + 1, AI.ORDER_COLS).getValues()
     .filter(function(r) { return r[0] !== '' && r[1] instanceof Date; })
     .map(_aiRowToOrder);
 }
@@ -1043,6 +1093,7 @@ function _aiOrderPublic(o) {
     minutes: Math.max(0, Math.round((Date.now() - o.time.getTime()) / 60000)),
     table: o.table, lines: o.lines, itemsText: o.itemsText, note: o.note,
     total: o.total, status: o.key || o.status, internalNote: o.internalNote,
+    customerName: o.customerName, customerPhone: o.customerPhone,
   };
 }
 
@@ -1063,10 +1114,13 @@ function _aiOrdersList(ss, f) {
   if (f.status === 'active') list = list.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; });
   else if (AI_STATUS[f.status]) list = list.filter(function(o) { return o.key === f.status; });
   if (f.table) list = list.filter(function(o) { return o.table === String(f.table); });
+  if (f.phone) { var ph = _aiPhone(f.phone); list = list.filter(function(o) { return o.customerPhone === ph; }); }
   if (f.q) {
     var q = _aiNorm(f.q);
     list = list.filter(function(o) {
-      return String(o.id) === String(f.q).trim() || _aiNorm(o.itemsText + ' ' + o.note + ' ' + o.internalNote).indexOf(q) !== -1;
+      var digits = _aiPhone(f.q);
+      if (digits && o.customerPhone && o.customerPhone.indexOf(digits) !== -1) return true;
+      return String(o.id) === String(f.q).trim() || _aiNorm(o.itemsText + ' ' + o.note + ' ' + o.internalNote + ' ' + o.customerName).indexOf(q) !== -1;
     });
   }
   var total = list.length;
@@ -1123,11 +1177,12 @@ function _aiAnalyze(ss, q) {
   var cmp = q.compare && q.compare !== 'none' ? _aiCompareRange(r, q.compare) : null;
   var all = _aiReadOrders(ss);
   var rows = _aiMenuRows(ss);
-  var priceOf = {}, catOf = {};
+  var priceOf = {}, catOf = {}, custName = {};
   rows.forEach(function(m) { priceOf[m.name] = m.price; catOf[m.name] = m.category; });
   var groupBy = q.group_by || 'none';
   var metric = q.metric || (groupBy === 'item' || groupBy === 'category' ? 'qty' : 'revenue');
   var tz = Session.getScriptTimeZone();
+  if (groupBy === 'customer') all.forEach(function(o) { if (o.customerPhone && o.customerName) custName[o.customerPhone] = o.customerName; });
 
   var itemNeedles = (q.items || []).map(_aiNorm).filter(String);
   var catNeedles = (q.categories || []).map(_aiNorm).filter(String);
@@ -1158,6 +1213,7 @@ function _aiAnalyze(ss, q) {
       case 'category': return l.category || catOf[l.name] || 'غير معروف';
       case 'table':    return o.table;
       case 'status':   return o.key || 'other';
+      case 'customer': return o.customerPhone;
       default:         return 'all';
     }
   }
@@ -1165,6 +1221,7 @@ function _aiAnalyze(ss, q) {
     var groups = {}, totals = { orders: 0, revenue: 0, qty: 0 };
     all.forEach(function(o) {
       if (!keep(o, range)) return;
+      if (groupBy === 'customer' && !o.customerPhone) return;
       if (lineLevel) {
         var matched = o.lines.filter(lineMatches);
         if (!matched.length) return;
@@ -1209,6 +1266,7 @@ function _aiAnalyze(ss, q) {
     if (groupBy === 'hour') return Number(k) + ':00';
     if (groupBy === 'status') return { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز', delivered: 'اتسلّم', cancelled: 'ملغي' }[k] || k;
     if (groupBy === 'table') return 'طاولة ' + k;
+    if (groupBy === 'customer') return custName[k] ? custName[k] + ' · ' + k : k;
     return k;
   };
   var out = Object.keys(cur.groups).map(function(k) {
@@ -1297,4 +1355,355 @@ function _aiLive(ss, role) {
     active: active,
     alerts: late.map(function(o) { return { type: 'late', orderId: o.id, table: o.table, minutes: o.minutes }; }),
   };
+}
+
+// ───────────────────────── العملاء ─────────────────────────
+// الموبايل هو مفتاح العميل. الأرقام العربي بتتحول، و +20 بتبقى 0
+function _aiPhone(v) {
+  var s = String(v == null ? '' : v)
+    .replace(/[٠-٩]/g, function(d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); })
+    .replace(/[۰-۹]/g, function(d) { return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d); })
+    .replace(/\D/g, '');
+  if (s.indexOf('0020') === 0) s = '0' + s.slice(4);
+  else if (s.indexOf('20') === 0 && s.length === 12) s = '0' + s.slice(2);
+  if (s.length === 10 && s.charAt(0) === '1') s = '0' + s;
+  return s.length >= 7 ? s.slice(0, 15) : '';
+}
+
+function _aiCleanCustomer(c) {
+  c = c || {};
+  var name = String(c.name || '').trim().slice(0, 60);
+  var raw = String(c.phone || '').trim();
+  var phone = _aiPhone(raw);
+  if (raw && !phone) return { error: 'رقم الموبايل مش مظبوط.' };
+  if (phone && /^01/.test(phone) && phone.length !== 11) return { error: 'رقم الموبايل لازم يبقى 11 رقم.' };
+  return { name: name, phone: phone };
+}
+
+// عمودين للعميل في شيت الطلبات (I و J)، بيتضافوا لوحدهم أول مرة
+function _aiEnsureOrderCols(sh) {
+  var cache = CacheService.getScriptCache();
+  if (cache.get('ai_ordcols')) return;
+  var h = sh.getRange(3, 9, 1, 2).getValues()[0];
+  if (!h[0] || !h[1]) {
+    sh.getRange(3, 9, 1, 2).setValues([['اسم العميل', 'موبايل العميل']]);
+    try {
+      sh.getRange(3, 8).copyFormatToRange(sh, 9, 10, 3, 3);
+      sh.setColumnWidth(9, 140);
+      sh.setColumnWidth(10, 130);
+    } catch (e) { console.warn(e); }
+  }
+  try { sh.getRange('J4:J').setNumberFormat('@'); } catch (e) { console.warn(e); }
+  cache.put('ai_ordcols', '1', 21600);
+}
+
+// كل العملاء محسوبين من الطلبات نفسها، فالأرقام دايماً مظبوطة حتى لو أوردر اتعدّل أو اتلغى
+function _aiCustomerStats(ss) {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('ai_cstats');
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* هنحسب تاني */ } }
+  var map = {};
+  _aiReadOrders(ss).forEach(function(o) {
+    if (!o.customerPhone) return;
+    var c = map[o.customerPhone] || (map[o.customerPhone] = { phone: o.customerPhone, name: '', orders: 0, total: 0, first: 0, last: 0, items: {}, cancelled: 0, lastOrderId: null });
+    if (o.customerName) c.name = o.customerName;
+    if (o.key === 'cancelled') { c.cancelled++; return; }
+    var t = o.time.getTime();
+    c.orders++;
+    c.total += o.total;
+    if (!c.first || t < c.first) c.first = t;
+    if (t >= c.last) { c.last = t; c.lastOrderId = o.id; }
+    o.lines.forEach(function(l) { c.items[l.name] = (c.items[l.name] || 0) + l.qty; });
+  });
+  var list = Object.keys(map).map(function(k) {
+    var c = map[k];
+    var fav = Object.keys(c.items).sort(function(a, b) { return c.items[b] - c.items[a]; })[0] || '';
+    return {
+      phone: c.phone, name: c.name, orders: c.orders, total: Math.round(c.total),
+      avg: c.orders ? Math.round(c.total / c.orders) : 0, first: c.first, last: c.last,
+      favorite: fav, lastOrderId: c.lastOrderId, cancelled: c.cancelled,
+    };
+  });
+  try { cache.put('ai_cstats', JSON.stringify(list), 120); } catch (e) { /* أكبر من حد الكاش */ }
+  return list;
+}
+
+function _aiCustomersSheet(ss) {
+  var sh = ss.getSheetByName(AI.CUSTOMERS_SHEET);
+  if (sh) return sh;
+  sh = ss.insertSheet(AI.CUSTOMERS_SHEET);
+  var C = typeof CLR === 'object' ? CLR : {};
+  try {
+    sh.getRange('A1:I1').merge()
+      .setValue('👥   العملاء  —  بيتحدث لوحده من الطلبات اللي فيها رقم موبايل')
+      .setBackground(C.DARK || '#0F0F0F').setFontColor(C.BRAND || '#F5890A').setFontWeight('bold').setFontSize(14)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.setRowHeight(1, 50);
+    sh.getRange('A2:I2').merge()
+      .setValue('الأرقام بتتحسب تلقائي من شيت الطلبات. عمود «ملاحظات» بس هو اللي تقدر تكتب فيه.')
+      .setBackground(C.SLATE || '#1E293B').setFontColor('#94A3B8').setFontSize(9).setFontWeight('bold')
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.getRange(3, 1, 1, 9)
+      .setValues([['الموبايل', 'الاسم', 'عدد الطلبات', 'إجمالي الصرف', 'متوسط الطلب', 'أول طلب', 'آخر طلب', 'الصنف المفضل', 'ملاحظات']])
+      .setBackground(C.BRAND || '#F5890A').setFontColor('#000').setFontWeight('bold').setFontSize(10)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.setRowHeight(3, 36);
+    sh.getRange('A1:I2000').setFontFamily('Cairo');
+    sh.getRange('A4:I2000').setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.getRange('A4:A2000').setNumberFormat('@');
+    sh.getRange('D4:E2000').setNumberFormat('"ج.م " #,##0');
+    sh.getRange('F4:G2000').setNumberFormat('dd/MM/yyyy  HH:mm');
+    [130, 150, 95, 120, 110, 140, 140, 170, 260].forEach(function(w, i) { sh.setColumnWidth(i + 1, w); });
+    sh.setFrozenRows(3);
+  } catch (e) { console.warn(e); }
+  return sh;
+}
+
+function _aiCustomerNotes(ss, sh) {
+  sh = sh || ss.getSheetByName(AI.CUSTOMERS_SHEET);
+  var out = {};
+  if (!sh || sh.getLastRow() < 4) return out;
+  sh.getRange(4, 1, sh.getLastRow() - 3, 9).getValues().forEach(function(r) {
+    var ph = _aiPhone(r[0]);
+    if (ph && String(r[8] || '').trim()) out[ph] = String(r[8]).trim();
+  });
+  return out;
+}
+
+// بيعيد كتابة شيت العملاء من الطلبات، ومحافظ على الملاحظات
+function _aiSyncCustomers(ss) {
+  CacheService.getScriptCache().remove('ai_cstats');
+  var sh = _aiCustomersSheet(ss);
+  var notes = _aiCustomerNotes(ss, sh);
+  var list = _aiCustomerStats(ss).slice().sort(function(a, b) { return (b.last || 0) - (a.last || 0); });
+  var rows = list.map(function(c) {
+    return [c.phone, c.name, c.orders, c.total, c.avg, c.first ? new Date(c.first) : '', c.last ? new Date(c.last) : '', c.favorite, notes[c.phone] || ''];
+  });
+  var last = sh.getLastRow();
+  if (last >= 4) sh.getRange(4, 1, last - 3, 9).clearContent();
+  if (rows.length) sh.getRange(4, 1, rows.length, 9).setValues(rows);
+  return rows.length;
+}
+
+function _aiCustomerPublic(c, role, notes) {
+  var tz = Session.getScriptTimeZone();
+  var out = {
+    phone: c.phone, name: c.name, orders: c.orders, favorite: c.favorite, cancelled: c.cancelled,
+    first: c.first ? Utilities.formatDate(new Date(c.first), tz, 'yyyy-MM-dd') : '',
+    last: c.last ? Utilities.formatDate(new Date(c.last), tz, 'yyyy-MM-dd HH:mm') : '',
+    daysAgo: c.last ? Math.floor((Date.now() - c.last) / 86400000) : null,
+    notes: notes || '',
+  };
+  if (role === 'owner') { out.total = c.total; out.avg = c.avg; }
+  return out;
+}
+
+function _aiCustomerLookup(ss, phone, role) {
+  var ph = _aiPhone(phone);
+  if (!ph) return { error: 'اكتب رقم موبايل صحيح.' };
+  var c = _aiCustomerStats(ss).filter(function(x) { return x.phone === ph; })[0];
+  if (!c) return { success: true, found: false, phone: ph };
+  var orders = _aiReadOrders(ss).filter(function(o) { return o.customerPhone === ph; }).reverse().slice(0, 8).map(_aiOrderPublic);
+  return { success: true, found: true, customer: _aiCustomerPublic(c, role, _aiCustomerNotes(ss)[ph]), orders: orders };
+}
+
+// filters: { q, sort: recent | orders | spent, limit, offset }
+function _aiCustomersList(ss, f, role) {
+  var notes = _aiCustomerNotes(ss);
+  var list = _aiCustomerStats(ss).slice();
+  if (f.q) {
+    var q = _aiNorm(f.q), digits = _aiPhone(f.q) || String(f.q).replace(/\D/g, '');
+    list = list.filter(function(c) {
+      return (digits && c.phone.indexOf(digits) !== -1) || (q && _aiNorm(c.name).indexOf(q) !== -1);
+    });
+  }
+  var sort = f.sort === 'spent' && role !== 'owner' ? 'orders' : (f.sort || 'recent');
+  list.sort(function(a, b) {
+    if (sort === 'orders') return b.orders - a.orders || b.last - a.last;
+    if (sort === 'spent') return b.total - a.total;
+    return (b.last || 0) - (a.last || 0);
+  });
+  var offset = Math.max(0, Number(f.offset) || 0);
+  var limit = Math.max(1, Math.min(200, Number(f.limit) || 60));
+  var weekAgo = Date.now() - 7 * 86400000;
+  return {
+    success: true, total: list.length,
+    summary: {
+      customers: list.length,
+      returning: list.filter(function(c) { return c.orders > 1; }).length,
+      newThisWeek: list.filter(function(c) { return c.first >= weekAgo; }).length,
+    },
+    customers: list.slice(offset, offset + limit).map(function(c) { return _aiCustomerPublic(c, role, notes[c.phone]); }),
+  };
+}
+
+function _aiCustomerNote(ss, phone, note) {
+  var ph = _aiPhone(phone);
+  if (!ph) return { error: 'رقم الموبايل مش مظبوط.' };
+  var sh = _aiCustomersSheet(ss);
+  var find = function() {
+    if (sh.getLastRow() < 4) return -1;
+    var col = sh.getRange(4, 1, sh.getLastRow() - 3, 1).getValues();
+    for (var i = 0; i < col.length; i++) if (_aiPhone(col[i][0]) === ph) return i + 4;
+    return -1;
+  };
+  var row = find();
+  if (row === -1) { _aiSyncCustomers(ss); row = find(); }
+  if (row === -1) return { error: 'العميل ده ملوش أوردرات لسه.' };
+  sh.getRange(row, 9).setValue(String(note || '').trim().slice(0, 300));
+  return { success: true, phone: ph, notes: String(note || '').trim().slice(0, 300) };
+}
+
+function _aiFindCustomerTool(ctx, args) {
+  var out;
+  if (args.phone) out = _aiCustomerLookup(ctx.ss, args.phone, ctx.role);
+  else if (args.name) {
+    var res = _aiCustomersList(ctx.ss, { q: args.name, limit: 5 }, ctx.role);
+    if (res.total === 1) out = _aiCustomerLookup(ctx.ss, res.customers[0].phone, ctx.role);
+    else return { found: res.total > 0, matches: res.customers.map(function(c) { return c.name + ' · ' + c.phone; }) };
+  } else return { error: 'محتاج رقم موبايل أو اسم' };
+  if (out.error || !out.found) return out;
+  return {
+    found: true, customer: out.customer,
+    recent_orders: out.orders.slice(0, 5).map(function(o) {
+      return { id: o.id, time: o.time, status: o.status, items: o.lines.map(function(l) { return { name: l.name, size: l.size, qty: l.qty }; }) };
+    }),
+  };
+}
+
+// ───────────────────────── ملخص اليوم ─────────────────────────
+function _aiBrief(ss, day, fresh) {
+  var tz = Session.getScriptTimeZone();
+  var period = day === 'today' ? 'today' : 'yesterday';
+  var r = _aiRange({ period: period });
+  var dateKey = Utilities.formatDate(r.from, tz, 'yyyy-MM-dd');
+  var cache = CacheService.getScriptCache();
+  var ck = 'ai_brief_' + dateKey;
+  if (!fresh && period === 'yesterday') {
+    var hit = cache.get(ck);
+    if (hit) return JSON.parse(hit);
+  }
+  var head = _aiAnalyze(ss, { period: period, compare: 'same_period_last_week' });
+  var hours = _aiAnalyze(ss, { period: period, group_by: 'hour', metric: 'orders' }).rows;
+  var peak = hours.slice().sort(function(a, b) { return b.value - a.value; })[0];
+  var cancelled = _aiAnalyze(ss, { period: period, group_by: 'status', metric: 'orders', include_cancelled: true }).rows
+    .filter(function(x) { return x.key === 'cancelled'; })[0];
+  var from = r.from.getTime(), to = r.to.getTime();
+  var unsold = _aiAnalyze(ss, { period: 'last_7_days', group_by: 'item', metric: 'qty', include_unsold: true, sort: 'asc', limit: 60 }).rows
+    .filter(function(x) { return x.value === 0; }).map(function(x) { return x.label; });
+
+  var brief = {
+    success: true, kind: 'brief', day: period, date: dateKey,
+    label: (period === 'today' ? 'النهارده' : 'امبارح') + ' · ' + AI_WEEKDAYS[r.from.getDay()],
+    totals: head.totals, compare: head.compare_totals, compare_label: head.compare_label,
+    topItems: _aiAnalyze(ss, { period: period, group_by: 'item', metric: 'qty', limit: 5 }).rows,
+    peakHour: peak && peak.value ? { hour: Number(peak.key), orders: peak.value } : null,
+    cancelled: cancelled ? cancelled.value : 0,
+    newCustomers: _aiCustomerStats(ss).filter(function(c) { return c.first >= from && c.first < to; }).length,
+    unsold7: unsold.slice(0, 8), unsold7Count: unsold.length,
+    insight: '',
+  };
+  brief.insight = _aiBriefInsight(brief);
+  if (period === 'yesterday' && brief.insight) cache.put(ck, JSON.stringify(brief), 21600);
+  return brief;
+}
+
+// الـ AI بيكتب جملتين بس من الأرقام الجاهزة، ومش بيحسب حاجة بنفسه
+function _aiBriefInsight(b) {
+  var key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (!key || !b.totals.orders) return '';
+  var data = {
+    اليوم: b.label, الإيراد: b.totals.revenue, الطلبات: b.totals.orders, المتوسط: b.totals.avg,
+    نفس_اليوم_الأسبوع_اللي_فات: b.compare ? { الإيراد: b.compare.revenue, الطلبات: b.compare.orders, المتوسط: b.compare.avg } : null,
+    أكتر_الأصناف: b.topItems.map(function(x) { return x.label + ': ' + x.value; }),
+    ساعة_الذروة: b.peakHour, الملغي: b.cancelled, عملاء_جداد: b.newCustomers,
+    أصناف_متباعتش_آخر_7_أيام: b.unsold7Count,
+  };
+  var res = _aiCallGemini(key, {
+    contents: [{ role: 'user', parts: [{ text:
+      'إنت محلل لمطعم «بصلة مصر». دي أرقام يوم واحد. اكتب لصاحب المطعم بالعامية المصرية جملتين أو تلاتة بس: ' +
+      'أهم ملاحظة (مع رقمها)، وبعدها اقتراح عملي واحد للنهارده. متكتبش عناوين ولا نقط، ومتألفش أي رقم مش موجود هنا.\n' +
+      JSON.stringify(data) }] }],
+    generationConfig: { temperature: 0.4 },
+  });
+  if (res.error) return '';
+  return (res.content.parts || []).map(function(p) { return p.text || ''; }).join('').trim().slice(0, 600);
+}
+
+// للتشغيل اليومي: setupDailyBrief بيعمل trigger يبعت ملخص امبارح على الإيميل
+function sendDailyBrief() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var b = _aiBrief(ss, 'yesterday', true);
+  var to = PropertiesService.getScriptProperties().getProperty('BRIEF_EMAIL') || Session.getEffectiveUser().getEmail();
+  if (!to) return;
+  MailApp.sendEmail({
+    to: to,
+    subject: '🧅 ملخص ' + b.label + ' — ' + Math.round(b.totals.revenue).toLocaleString('en-US') + ' ج.م',
+    htmlBody: _aiBriefHtml(b),
+    name: 'بصلة مصر',
+  });
+}
+
+function setupDailyBrief() {
+  stopDailyBrief();
+  ScriptApp.newTrigger('sendDailyBrief').timeBased().everyDays(1).atHour(AI.BRIEF_HOUR).create();
+  Logger.log('تمام، ملخص امبارح هيوصلك كل يوم الساعة ' + AI.BRIEF_HOUR + ' الصبح.');
+}
+
+function stopDailyBrief() {
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    if (t.getHandlerFunction() === 'sendDailyBrief') ScriptApp.deleteTrigger(t);
+  });
+}
+
+function _aiBriefHtml(b) {
+  var m = function(n) { return Math.round(n || 0).toLocaleString('en-US') + ' ج.م'; };
+  var d = function(cur, prev) {
+    if (!prev) return '';
+    var p = Math.round(((cur - prev) / prev) * 100);
+    return ' <span style="color:' + (p >= 0 ? '#16a34a' : '#dc2626') + ';font-size:13px">(' + (p >= 0 ? '+' : '') + p + '%)</span>';
+  };
+  var t = b.totals, c = b.compare || {};
+  var cell = function(label, value) {
+    return '<td style="padding:12px;border:1px solid #eee;border-radius:10px;text-align:center"><div style="color:#888;font-size:12px">' + label + '</div><div style="font-size:20px;font-weight:800">' + value + '</div></td>';
+  };
+  return '<div dir="rtl" style="font-family:Cairo,Tahoma,sans-serif;max-width:560px;margin:auto;color:#1c1712">' +
+    '<h2 style="margin:0 0 4px">🧅 ملخص ' + b.label + '</h2><div style="color:#888;margin-bottom:14px">' + b.date + ' · مقارنة بنفس اليوم الأسبوع اللي فات</div>' +
+    '<table style="width:100%;border-collapse:separate;border-spacing:6px"><tr>' +
+    cell('الإيراد', m(t.revenue) + d(t.revenue, c.revenue)) + cell('الطلبات', t.orders + d(t.orders, c.orders)) + cell('المتوسط', m(t.avg) + d(t.avg, c.avg)) +
+    '</tr></table>' +
+    (b.insight ? '<p style="background:#fff7ed;border-right:4px solid #f5890a;padding:12px 14px;border-radius:8px;line-height:1.9">' + b.insight.replace(/\*\*/g, '') + '</p>' : '') +
+    '<p><b>أكتر الأصناف:</b> ' + (b.topItems.map(function(x) { return x.label + ' (' + x.value + ')'; }).join('، ') || '—') + '</p>' +
+    (b.peakHour ? '<p><b>ساعة الذروة:</b> ' + b.peakHour.hour + ':00 (' + b.peakHour.orders + ' أوردر)</p>' : '') +
+    '<p><b>ملغي:</b> ' + b.cancelled + ' · <b>عملاء جداد:</b> ' + b.newCustomers + '</p>' +
+    (b.unsold7Count ? '<p style="color:#888"><b>متباعوش خالص آخر 7 أيام:</b> ' + b.unsold7.join('، ') + (b.unsold7Count > b.unsold7.length ? '…' : '') + '</p>' : '') +
+    '</div>';
+}
+
+// ───────────────────────── رفع صور المنيو ─────────────────────────
+function _aiImageFolder() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('AI_IMG_FOLDER');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* الفولدر اتمسح */ } }
+  var f = DriveApp.createFolder(AI.IMG_FOLDER_NAME);
+  props.setProperty('AI_IMG_FOLDER', f.getId());
+  return f;
+}
+
+function _aiUploadImage(img) {
+  var data = String(img.data || '');
+  if (!data) return { error: 'مفيش صورة.' };
+  if (data.length > AI.MAX_IMAGE_B64) return { error: 'الصورة كبيرة. جرّب صورة أصغر.' };
+  var mime = String(img.mimeType || '').toLowerCase();
+  var ext = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' }[mime];
+  if (!ext) return { error: 'نوع الصورة مش مدعوم. استخدم JPG أو PNG.' };
+  var name = String(img.name || 'صنف').replace(/[\\/:*?"<>|]/g, ' ').trim().slice(0, 60) + ' ' +
+    Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss') + ext;
+  var file = _aiImageFolder().createFile(Utilities.newBlob(Utilities.base64Decode(data), mime, name));
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {
+    return { error: 'الصورة اترفعت على Drive بس مش قادر أخليها ظاهرة للناس: ' + e.message };
+  }
+  return { success: true, url: 'https://lh3.googleusercontent.com/d/' + file.getId() + '=w1000', fileId: file.getId() };
 }

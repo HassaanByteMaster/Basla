@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronLeft, Filter, Inbox, Loader2, Lock, MessageSquareText, Plus, Search, X } from 'lucide-react';
+import { ArrowLeft, ChefHat, ChevronLeft, Filter, Inbox, Loader2, Lock, MessageSquareText, Plus, ReceiptText, Search, X } from 'lucide-react';
 import {
-  STATUS, STATUS_KEYS, TAKEAWAY, addLine, itemLabel, linesFromOrder, linesPayload, linesTotal, makeLine, money, num, tableLabel,
+  STATUS, STATUS_KEYS, TAKEAWAY, addLine, itemLabel, linesFromOrder, linesPayload, linesTotal, makeLine, money, normPhone, num, tableLabel,
 } from './lib';
 import { Catalog } from './Picker';
 import { Drawer, Empty, LineList, Seg, StatusChip } from './ui';
 import Select from './Select';
+import { CustomerBox } from './Customer';
 
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const daysAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return ymd(d); };
@@ -87,7 +88,7 @@ export default function Orders({ request, onEdit, version }) {
                 <tr key={o.id} onClick={() => onEdit(o)} tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onEdit(o); }}>
                   <td className="ax-num"><b>{o.id}</b></td>
                   <td className="ax-num ax-muted">{o.time.slice(5).replace('-', '/')}</td>
-                  <td>{tableLabel(o.table)}</td>
+                  <td>{tableLabel(o.table)}{o.customerName && <small className="ax-cell-sub">{o.customerName}</small>}</td>
                   <td className="ax-orders__items">{o.lines.map((l) => `${l.qty}× ${itemLabel(l)}`).join(' · ')}{o.note && <em> — {o.note}</em>}</td>
                   <td className="ax-num"><b>{money(o.total)}</b></td>
                   <td><StatusChip status={o.status} /></td>
@@ -108,13 +109,14 @@ export default function Orders({ request, onEdit, version }) {
 }
 
 // ── تعديل أوردر: الأصناف والطاولة والملاحظات والحالة، والسعر بيتحسب على السيرفر
-export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved, onTogglePin }) {
+export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved, onTogglePin, onPrint }) {
   const initial = useMemo(() => linesFromOrder(order, menuByName), [order, menuByName]);
   const [lines, setLines] = useState(initial);
   const [table, setTable] = useState(String(order.table));
   const [note, setNote] = useState(order.note || '');
   const [inote, setInote] = useState(order.internalNote || '');
   const [status, setStatus] = useState(order.status);
+  const [cust, setCust] = useState({ name: order.customerName || '', phone: order.customerPhone || '' });
   const [picker, setPicker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -126,6 +128,7 @@ export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved
   if (note !== (order.note || '')) changes.note = note;
   if (inote !== (order.internalNote || '')) changes.internalNote = inote;
   if (status !== order.status) changes.status = status;
+  if (cust.name.trim() !== (order.customerName || '') || normPhone(cust.phone) !== (order.customerPhone || '')) changes.customer = cust;
   const dirty = Object.keys(changes).length > 0;
   const missing = lines.some((l) => l.missing);
   const newTotal = linesChanged ? linesTotal(lines) : order.total;
@@ -154,6 +157,12 @@ export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved
             <button className="ax-btn ax-btn--primary" onClick={save} disabled={!dirty || saving || missing || !lines.length}>
               {saving ? <Loader2 size={18} className="ax-spin" /> : null} احفظ التعديل
             </button>
+            {onPrint && !dirty && (
+              <>
+                <button className="ax-btn ax-btn--quiet" onClick={() => onPrint(order, 'kitchen')} title="اطبع تيكت المطبخ"><ChefHat size={17} /></button>
+                <button className="ax-btn ax-btn--quiet" onClick={() => onPrint(order, 'receipt')} title="اطبع الإيصال"><ReceiptText size={17} /></button>
+              </>
+            )}
             <button className="ax-btn ax-btn--quiet" onClick={onClose}>إلغاء</button>
           </div>
         </>
@@ -182,6 +191,9 @@ export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved
           </div>
           <LineList lines={lines} onChange={setLines} />
           {!lines.length && <div className="ax-banner">الأوردر لازم يفضل فيه صنف. لو عايز تلغيه اختار «ملغي» فوق.</div>}
+
+          <div className="ax-label">العميل</div>
+          <CustomerBox value={cust} onChange={setCust} request={request} />
 
           <label className="ax-label" htmlFor="ax-note">ملاحظة للمطبخ</label>
           <label className="ax-box">

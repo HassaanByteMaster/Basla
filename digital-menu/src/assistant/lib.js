@@ -6,6 +6,10 @@ export const VOICE_KEY = 'basla_assistant_voice';
 export const THEME_KEY = 'basla_assistant_theme';
 export const ALERTS_KEY = 'basla_assistant_alerts';
 export const SECTION_KEY = 'basla_assistant_section';
+export const SETTINGS_KEY = 'basla_device_settings';
+export const OUTBOX_KEY = 'basla_outbox_v1';
+export const BOOT_KEY = 'basla_boot_cache';
+export const BRIEF_KEY = 'basla_brief_v1';
 export const MAX_RECORD_SEC = 60;
 export const LIVE_POLL_MS = 12000;
 
@@ -51,6 +55,7 @@ export async function callApi(payload) {
 }
 
 export const netError = (e) => (e?.message?.startsWith('رد غريب') ? e.message : 'مش قادر أوصل للسيرفر. اتأكد من النت.');
+export const isNetworkFail = (e) => !e?.message?.startsWith('رد غريب');
 
 export const money = (n) => `${Math.round(Number(n || 0)).toLocaleString('en-US')} ج.م`;
 export const num = (n) => Math.round(Number(n || 0)).toLocaleString('en-US');
@@ -168,3 +173,64 @@ export function notify(title, body) {
     }
   } catch { /* بعض المتصفحات بتمنع الإشعار من الصفحة */ }
 }
+
+// ── العملاء: نفس تنظيف الرقم اللي على السيرفر
+export function normPhone(v) {
+  let s = String(v ?? '')
+    .replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    .replace(/\D/g, '');
+  if (s.startsWith('0020')) s = `0${s.slice(4)}`;
+  else if (s.startsWith('20') && s.length === 12) s = `0${s.slice(2)}`;
+  if (s.length === 10 && s[0] === '1') s = `0${s}`;
+  return s.length >= 7 ? s.slice(0, 15) : '';
+}
+export const waLink = (phone) => `https://wa.me/2${normPhone(phone)}`;
+export function agoText(days) {
+  if (days == null) return '—';
+  if (days === 0) return 'النهارده';
+  if (days === 1) return 'امبارح';
+  if (days < 30) return `من ${days} يوم`;
+  const m = Math.round(days / 30);
+  return m === 1 ? 'من شهر' : `من ${m} شهور`;
+}
+
+// ── إعدادات الجهاز ده (طباعة وتنبيهات): بتتحفظ على الجهاز نفسه
+export const DEFAULT_SETTINGS = {
+  paper: 80,
+  autoPrintCashier: 'none', // none | kitchen | both
+  autoKitchenIncoming: false,
+  receiptFooter: 'شكراً لزيارتكم، مستنيينكم تاني 🧅',
+};
+export function loadSettings() {
+  try { return { ...DEFAULT_SETTINGS, ...JSON.parse(local.get(SETTINGS_KEY) || '{}') }; } catch { return { ...DEFAULT_SETTINGS }; }
+}
+
+// ── صندوق الأوردرات اللي مستنية النت
+export const outbox = {
+  all() { try { return JSON.parse(local.get(OUTBOX_KEY) || '[]'); } catch { return []; } },
+  save(list) { local.set(OUTBOX_KEY, JSON.stringify(list)); return list; },
+  add(item) { return outbox.save([...outbox.all(), { createdAt: Date.now(), ...item }]); },
+  remove(id) { return outbox.save(outbox.all().filter((x) => x.clientId !== id)); },
+  patch(id, changes) { return outbox.save(outbox.all().map((x) => (x.clientId === id ? { ...x, ...changes } : x))); },
+  nextNo() { const n = Number(local.get('basla_outbox_no') || 0) + 1; local.set('basla_outbox_no', String(n)); return `A${n}`; },
+};
+
+// تصغير الصورة قبل الرفع (أقصى ضلع 1000 بكسل) عشان الرفع يبقى سريع
+export async function shrinkImage(file, max = 1000) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.84));
+  return { mimeType: 'image/jpeg', data: await blobToBase64(blob) };
+}
+
+export const todayKey = () => new Date().toLocaleDateString('en-CA');
+export const nowIso = () => {
+  const d = new Date();
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};

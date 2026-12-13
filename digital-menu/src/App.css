@@ -1270,6 +1270,16 @@
   min-width: 0;
 }
 
+.item-card__photo {
+  width: 76px;
+  height: 76px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+}
+
 .item-card__name {
   font-size: .93rem;
   font-weight: 800;

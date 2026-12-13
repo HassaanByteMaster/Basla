@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlarmClock, BarChart3, Bell, BellOff, ClipboardList, LayoutDashboard, Loader2, Lock, LogOut, Moon,
-  ShoppingCart, Sparkles, Sun, UtensilsCrossed,
+  AlarmClock, BarChart3, Bell, BellOff, ClipboardList, CloudOff, LayoutDashboard, Loader2, Lock, LogOut, Moon,
+  Settings2, ShoppingCart, Sparkles, Sun, Users, UtensilsCrossed,
 } from 'lucide-react';
 import { BRAND_CONFIG } from './config';
 import {
-  ALERTS_KEY, PIN_KEY, SECTION_KEY, THEME_KEY, callApi, local, notify, playChime, store, tableLabel, unlockAudio,
+  ALERTS_KEY, PIN_KEY, SECTION_KEY, THEME_KEY, callApi, linesFromOrder, linesTotal, loadSettings, local, makeLine, notify, nowIso,
+  playChime, store, tableLabel, uid, unlockAudio,
 } from './assistant/lib';
-import { useBoot, useLive, useRequest, useToast } from './assistant/hooks';
+import { useBoot, useLive, useOnline, useOutbox, useRequest, useToast } from './assistant/hooks';
+import { printOrder } from './assistant/print';
+import { CustomerDrawer, CustomersPage } from './assistant/Customer';
+import { OutboxDrawer, SettingsDrawer } from './assistant/Device';
+import BriefCard from './assistant/Brief';
 import LiveBoard from './assistant/LiveBoard';
 import Cashier from './assistant/Cashier';
 import Orders, { OrderEditor } from './assistant/Orders';
@@ -20,6 +25,7 @@ const SECTIONS = [
   { key: 'live', label: 'اللايف', title: 'الطلبات الشغالة', icon: LayoutDashboard, role: 'cashier' },
   { key: 'pos', label: 'الكاشير', title: 'أوردر جديد', icon: ShoppingCart, role: 'cashier' },
   { key: 'orders', label: 'الطلبات', title: 'كل الطلبات', icon: ClipboardList, role: 'cashier' },
+  { key: 'customers', label: 'العملاء', title: 'العملاء', icon: Users, role: 'cashier' },
   { key: 'menu', label: 'المنيو', title: 'إدارة المنيو', icon: UtensilsCrossed, role: 'owner' },
   { key: 'reports', label: 'التقارير', title: 'التقارير والأرقام', icon: BarChart3, role: 'owner' },
 ];
@@ -89,8 +95,17 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   const [editing, setEditing] = useState(null);
   const [ordersVersion, setOrdersVersion] = useState(0);
   const [alertsOn, setAlertsOn] = useState(() => local.get(ALERTS_KEY) !== '0');
+  const [settings, setSettings] = useState(loadSettings);
+  const [panel, setPanel] = useState(null); // settings | outbox
+  const [customerPhone, setCustomerPhone] = useState(null);
+  const [draft, setDraft] = useState(null);
   const [toast, showToast] = useToast();
   const request = useRequest(pin, logout);
+  const online = useOnline();
+
+  const doPrint = useCallback((order, kind, tag) => printOrder(order, kind, {
+    paper: settings.paper, menuByName, footer: settings.receiptFooter, tag,
+  }), [settings, menuByName]);
 
   const onNewOrders = useCallback((list) => {
     if (alertsOn) {
@@ -98,7 +113,11 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
       notify(list.length > 1 ? `${list.length} أوردرات جديدة` : `أوردر جديد #${list[0].id}`, list.map((o) => `${tableLabel(o.table)} · ${o.total} ج.م`).join('\n'));
     }
     showToast(list.length > 1 ? `${list.length} أوردرات جديدة وصلت` : `أوردر جديد #${list[0].id} · ${tableLabel(list[0].table)}`, 'new', 4500);
-  }, [alertsOn, showToast]);
+    // الأوردرات اللي جاية من منيو الـ QR بس (ملاحظتها الداخلية فاضية)
+    if (settings.autoKitchenIncoming) {
+      list.filter((o) => !o.internalNote).reduce((p, o) => p.then(() => doPrint(o, 'kitchen')), Promise.resolve());
+    }
+  }, [alertsOn, showToast, settings.autoKitchenIncoming, doPrint]);
 
   const live = useLive(pin, logout, onNewOrders);
   const lateCount = live.data?.alerts?.length || 0;
@@ -122,11 +141,16 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
     return () => clearInterval(t);
   }, [refreshBoot]);
 
+  // بيخلّي اللوحة تفتح حتى لو النت فاصل (بيجيب آخر نسخة محفوظة)
+  useEffect(() => {
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }, []);
+
   // Ctrl+K للمساعد، و Alt+رقم للأقسام
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setChatOpen((o) => !o); }
-      if (e.altKey && /^[1-5]$/.test(e.key)) {
+      if (e.altKey && /^[1-6]$/.test(e.key)) {
         const s = sections[Number(e.key) - 1];
         if (s) { e.preventDefault(); setSection(s.key); }
       }
@@ -155,10 +179,45 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
     changed();
   };
 
+  const autoPrint = (order, tag) => {
+    if (order && settings.autoPrintCashier !== 'none') doPrint(order, settings.autoPrintCashier, tag);
+  };
+
   const onCreated = (r) => {
     live.markSeen(r.orderId);
     showToast(`أوردر ${r.orderId} اتبعت للمطبخ · ${tableLabel(r.table)}`);
+    autoPrint(r.order);
     changed();
+  };
+
+  const box = useOutbox(request, (r, it) => {
+    live.markSeen(r.orderId);
+    showToast(`أوردر ${it.localNo} اتبعت لما النت رجع · رقمه ${r.orderId}`);
+    changed();
+  });
+
+  const asOrder = (it) => ({
+    id: it.localNo, time: nowIso(), table: it.table, lines: it.lines, note: it.note,
+    customerName: it.customer?.name, customerPhone: it.customer?.phone, total: it.total,
+  });
+  const onQueued = (item) => {
+    const it = box.add(item);
+    showToast(`النت فاصل: الأوردر ${it.localNo} اتحفظ على الجهاز وهيتبعت لوحده`, 'warn', 5000);
+    if (settings.autoPrintCashier !== 'none') doPrint(asOrder(it), 'kitchen', 'أوفلاين');
+  };
+
+  const testPrint = (kind) => {
+    const items = (boot?.menu || []).filter((m) => !m.hidden).slice(0, 3);
+    const lines = items.map((m, i) => ({ ...makeLine(m, null, i + 1), extra: i === 0 ? 'من غير بصل' : '' }));
+    doPrint({ id: 'تجربة', time: nowIso(), table: '5', lines, note: 'دي ورقة تجربة', total: linesTotal(lines), customerName: 'عميل تجريبي' }, kind);
+  };
+
+  const newOrderFor = ({ customer, order }) => {
+    const lines = order ? linesFromOrder(order, menuByName).filter((l) => !l.missing).map((l) => ({ ...l, extra: undefined })) : [];
+    setDraft({ id: uid(), customer, lines });
+    setCustomerPhone(null);
+    setSection('pos');
+    if (!docked) setChatOpen(false);
   };
 
   const togglePin = async (name) => {
@@ -192,7 +251,8 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   }
 
   const Section = current.key;
-  const connection = live.error ? 'off' : live.data ? 'on' : 'wait';
+  const connection = !online || live.error ? 'off' : live.data ? 'on' : 'wait';
+  const failedBox = box.items.filter((x) => x.status === 'failed').length;
 
   return (
     <div className={`ax-root ax-shell${chatOpen && docked ? ' has-dock' : ''}${current.key === 'pos' ? ' is-pos' : ''}`} data-theme={theme}>
@@ -218,10 +278,15 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
           <div className="ax-top__title">
             <h1>{current.title}</h1>
             <span className={`ax-conn is-${connection}`} title={live.error || ''}>
-              <i />{connection === 'off' ? 'مش متوصل' : connection === 'on' ? 'متوصل بالشيت' : 'بيتصل…'}
+              <i />{!online ? 'مفيش نت' : connection === 'off' ? 'مش متوصل' : connection === 'on' ? 'متوصل بالشيت' : 'بيتصل…'}
               <em>· {owner ? 'صاحب المطعم' : 'الكاشير'}</em>
             </span>
           </div>
+          {box.items.length > 0 && (
+            <button className={`ax-pend${failedBox ? ' is-failed' : ''}`} onClick={() => setPanel('outbox')}>
+              <CloudOff size={16} /> <b>{box.items.length}</b><span>{failedBox ? 'محتاج مراجعة' : 'مستني النت'}</span>
+            </button>
+          )}
           {lateCount > 0 && (
             <button className="ax-late" onClick={() => setSection('live')}>
               <AlarmClock size={16} /> <b>{lateCount}</b><span>{lateCount === 1 ? 'أوردر متأخر' : 'أوردرات متأخرة'}</span>
@@ -231,6 +296,7 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
             <button className={`ax-icon${alertsOn ? ' is-on' : ''}`} onClick={toggleAlerts} title={alertsOn ? 'اقفل رنة الأوردرات' : 'شغّل رنة وإشعار الأوردرات الجديدة'}>
               {alertsOn ? <Bell size={18} /> : <BellOff size={18} />}
             </button>
+            <button className="ax-icon" onClick={() => setPanel('settings')} title="إعدادات الجهاز ده (الطباعة والتنبيهات)"><Settings2 size={18} /></button>
             <button className="ax-icon" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الغامق'}>
               {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
@@ -244,9 +310,20 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
               ملف assistant.gs في Apps Script لسه النسخة القديمة. انسخ الملف الجديد مكانه، وبعدين Deploy ← Manage deployments ← New version.
             </div>
           )}
-          {Section === 'live' && <LiveBoard live={live} role={role} onStatus={setStatus} onEdit={setEditing} />}
-          {Section === 'pos' && <Cashier boot={boot} request={request} onCreated={onCreated} onTogglePin={owner ? togglePin : undefined} />}
+          {Section === 'live' && (
+            <LiveBoard
+              live={live} role={role} onStatus={setStatus} onEdit={setEditing} onPrint={doPrint}
+              brief={owner ? <BriefCard request={request} onReports={() => setSection('reports')} onAsk={ask} /> : null}
+            />
+          )}
+          {Section === 'pos' && (
+            <Cashier
+              key={draft?.id || 'pos'} draft={draft} boot={boot} menuByName={menuByName} request={request}
+              onCreated={onCreated} onQueued={onQueued} onTogglePin={owner ? togglePin : undefined}
+            />
+          )}
           {Section === 'orders' && <Orders request={request} onEdit={setEditing} version={ordersVersion} />}
+          {Section === 'customers' && <CustomersPage request={request} role={role} onOpen={setCustomerPhone} version={ordersVersion} />}
           {Section === 'menu' && owner && <MenuManager boot={boot} request={request} onItemSaved={onItemSaved} onTogglePin={togglePin} toast={showToast} />}
           {Section === 'reports' && owner && <Reports request={request} onAsk={ask} />}
         </main>
@@ -261,17 +338,41 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
       <Chat
         pin={pin} role={role} open={chatOpen} docked={docked} onClose={() => setChatOpen(false)}
         context={chatContext} seed={seed} onAuthFail={logout} toast={showToast}
-        onDone={(r) => { changed(); if (r.kind === 'menu') onItemSaved(r.item); }}
+        onDone={(r) => {
+          if (r.kind === 'order') { live.markSeen(r.orderId); autoPrint(r.order); }
+          changed();
+          if (r.kind === 'menu') onItemSaved(r.item);
+        }}
         onOpenReports={owner ? () => { setSection('reports'); if (!docked) setChatOpen(false); } : undefined}
       />
       {chatOpen && !docked && <div className="ax-chat-scrim" onClick={() => setChatOpen(false)} />}
 
+      {customerPhone && (
+        <CustomerDrawer
+          key={customerPhone} phone={customerPhone} request={request} role={role} onClose={() => setCustomerPhone(null)}
+          onOrder={setEditing} onNewOrder={newOrderFor} onChanged={changed}
+        />
+      )}
+
       {editing && (
         <OrderEditor
-          key={editing.id} order={editing} boot={boot} menuByName={menuByName} request={request}
+          key={editing.id} order={editing} boot={boot} menuByName={menuByName} request={request} onPrint={doPrint}
           onTogglePin={owner ? togglePin : undefined}
           onClose={() => setEditing(null)}
           onSaved={(o) => { setEditing(null); showToast(`أوردر ${o.id} اتعدّل`); changed(); }}
+        />
+      )}
+
+      {panel === 'settings' && (
+        <SettingsDrawer
+          settings={settings} setSettings={setSettings} alertsOn={alertsOn} toggleAlerts={toggleAlerts}
+          onTestPrint={testPrint} onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'outbox' && (
+        <OutboxDrawer
+          items={box.items} online={online} onRetry={box.retry} onRemove={box.remove} onFlush={box.flush}
+          onPrint={(it) => doPrint(asOrder(it), 'kitchen', 'أوفلاين')} onClose={() => setPanel(null)}
         />
       )}
 

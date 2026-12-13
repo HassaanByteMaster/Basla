@@ -1,13 +1,20 @@
 import { useRef, useState } from 'react';
 import { ChevronUp, Loader2, MessageSquareText, ReceiptText, Send, ShoppingBag, Trash2 } from 'lucide-react';
-import { TAKEAWAY, addLine, linesPayload, linesTotal, makeLine, money, uid } from './lib';
+import { TAKEAWAY, addLine, linesFromOrder, linesPayload, linesTotal, makeLine, money, outbox, uid } from './lib';
 import { Catalog } from './Picker';
+import { CustomerBox } from './Customer';
 import { Empty, LineList } from './ui';
 
-const fresh = () => ({ lines: [], table: '', note: '', clientId: uid() });
+const fresh = (draft) => ({
+  lines: draft?.lines || [],
+  table: draft?.table || '',
+  note: '',
+  customer: draft?.customer || { name: '', phone: '' },
+  clientId: uid(),
+});
 
-export default function Cashier({ boot, request, onCreated, onTogglePin }) {
-  const [t, setT] = useState(fresh);
+export default function Cashier({ boot, menuByName, request, onCreated, onQueued, onTogglePin, draft }) {
+  const [t, setT] = useState(() => fresh(draft));
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -24,6 +31,12 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
     setErr('');
   };
 
+  const repeat = (order) => {
+    const lines = linesFromOrder(order, menuByName).filter((l) => !l.missing);
+    setT((x) => ({ ...x, lines: lines.reduce((acc, l) => addLine(acc, { ...l, extra: undefined }), x.lines) }));
+    setBump((b) => b + 1);
+  };
+
   const send = async () => {
     if (!t.lines.length || sending) return;
     if (!String(t.table).trim()) {
@@ -33,15 +46,25 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
       return;
     }
     setSending(true); setErr('');
-    const r = await request({ action: 'assistantCreateOrder', clientId: t.clientId, table: t.table, note: t.note, lines: linesPayload(t.lines) });
+    const payload = linesPayload(t.lines);
+    const customer = t.customer.phone || t.customer.name ? t.customer : undefined;
+    const r = await request({ action: 'assistantCreateOrder', clientId: t.clientId, table: t.table, note: t.note, lines: payload, customer });
     setSending(false);
     if (r.success) {
       onCreated(r);
-      setT(fresh());
-      setSheetOpen(false);
+    } else if (r.network) {
+      // النت فاصل: الأوردر بيتحفظ على الجهاز ويتبعت لوحده بعدين بنفس clientId
+      onQueued({
+        clientId: t.clientId, localNo: outbox.nextNo(), status: 'pending',
+        table: t.table, note: t.note, customer, payload,
+        lines: t.lines.map((l) => ({ name: l.name, size: l.size, qty: l.qty, category: l.category })), total,
+      });
     } else {
       setErr(r.error || 'محصلش التسجيل. جرّب تاني.');
+      return;
     }
+    setT(fresh());
+    setSheetOpen(false);
   };
 
   return (
@@ -60,7 +83,7 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
           <header className="ax-tk__head">
             <ReceiptText size={18} />
             <b>أوردر جديد</b>
-            {t.lines.length > 0 && (
+            {(t.lines.length > 0 || t.customer.phone) && (
               <button className="ax-link ax-link--muted" onClick={() => { setT(fresh()); setErr(''); }}><Trash2 size={14} /> امسح</button>
             )}
           </header>
@@ -78,6 +101,11 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
               <ShoppingBag size={16} /> تيك أواي
             </button>
           </div>
+
+          <CustomerBox
+            key={t.clientId} value={t.customer} request={request} startOpen={!!draft?.customer}
+            onChange={(customer) => setT((x) => ({ ...x, customer }))} onRepeat={repeat}
+          />
 
           <div className="ax-tk__lines">
             {t.lines.length ? (
