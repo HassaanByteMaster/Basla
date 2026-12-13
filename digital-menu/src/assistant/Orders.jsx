@@ -73,7 +73,7 @@ export default function Orders({ request, onEdit, version }) {
       </div>
 
       <div className="ax-orders__sum">
-        {res && <><b>{num(res.total)}</b> أوردر <span>·</span> إيراد <b>{money(res.revenue)}</b> <small>(من غير الملغي)</small></>}
+        {res && <><b>{num(res.total)}</b> أوردر{res.revenue != null && <> <span>·</span> إيراد <b>{money(res.revenue)}</b> <small>(من غير الملغي)</small></>}</>}
         {loading && <Loader2 size={16} className="ax-spin" />}
       </div>
       {err && <div className="ax-banner ax-banner--err">{err}</div>}
@@ -88,7 +88,7 @@ export default function Orders({ request, onEdit, version }) {
                 <tr key={o.id} onClick={() => onEdit(o)} tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onEdit(o); }}>
                   <td className="ax-num"><b>{o.id}</b></td>
                   <td className="ax-num ax-muted">{o.time.slice(5).replace('-', '/')}</td>
-                  <td>{tableLabel(o.table)}{o.customerName && <small className="ax-cell-sub">{o.customerName}</small>}</td>
+                  <td>{tableLabel(o.table)}{o.source === 'qr' && <i className="ax-src">QR</i>}{o.customerName && <small className="ax-cell-sub">{o.customerName}</small>}</td>
                   <td className="ax-orders__items">{o.lines.map((l) => `${l.qty}× ${itemLabel(l)}`).join(' · ')}{o.note && <em> — {o.note}</em>}</td>
                   <td className="ax-num"><b>{money(o.total)}</b></td>
                   <td><StatusChip status={o.status} /></td>

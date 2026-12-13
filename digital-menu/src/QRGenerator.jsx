@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { BRAND_CONFIG } from './config';
-import { ArrowRight, Layers, Lock, Printer, Loader2, Download } from 'lucide-react';
+import { callApi } from './assistant/lib';
+import { ArrowRight, Layers, Lock, Loader2, Download } from 'lucide-react';
 import './QRGenerator.css';
 
 // Dynamic script loader for html2pdf.js (CDN-based to prevent bundler size bloat)
@@ -21,7 +22,7 @@ const loadHtml2Pdf = () => {
 export default function QRGenerator() {
   const [genMode, setGenMode] = useState('tables'); // 'tables' or 'general'
   const [tableCount, setTableCount] = useState(12);
-  const [baseUrl, setBaseUrl] = useState('');
+  const [baseUrl, setBaseUrl] = useState(() => window.location.origin + window.location.pathname);
   
   // PDF download loading state
   const [isDownloading, setIsDownloading] = useState(false);
@@ -33,23 +34,26 @@ export default function QRGenerator() {
     return sessionStorage.getItem('qr_unlocked') === 'true';
   });
   const [errorMsg, setErrorMsg] = useState('');
+  const [checking, setChecking] = useState(false);
 
-  useEffect(() => {
-    // Automatically detect the base url on page load
-    const currentUrl = window.location.origin + window.location.pathname;
-    setBaseUrl(currentUrl);
-  }, []);
-
-  const handleUnlock = (e) => {
+  // الباسورد بيتراجع على السيرفر (باسورد صاحب المطعم نفسه)، ومبقاش مكتوب في كود الموقع
+  const handleUnlock = async (e) => {
     e.preventDefault();
-    const correctPassword = BRAND_CONFIG.adminPassword || 'basla123';
-    if (password === correctPassword) {
-      setIsUnlocked(true);
-      sessionStorage.setItem('qr_unlocked', 'true');
-      setErrorMsg('');
-    } else {
-      setErrorMsg('⚠️ كلمة المرور غير صحيحة، حاول مجدداً.');
-      setPassword('');
+    setChecking(true);
+    setErrorMsg('');
+    try {
+      const r = await callApi({ action: 'assistantLogin', pin: password });
+      if (r.success && r.role === 'owner') {
+        setIsUnlocked(true);
+        sessionStorage.setItem('qr_unlocked', 'true');
+      } else {
+        setErrorMsg(r.success ? '⚠️ الصفحة دي لصاحب المطعم بس.' : `⚠️ ${r.error || 'كلمة المرور غير صحيحة'}`);
+        setPassword('');
+      }
+    } catch {
+      setErrorMsg('⚠️ مش قادر أوصل للسيرفر. اتأكد من النت.');
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -111,7 +115,7 @@ export default function QRGenerator() {
               <Lock size={26} />
             </div>
             <h2>منطقة الإدارة والتحكم</h2>
-            <p>برجاء إدخال كلمة مرور النظام لتوليد الباركود الخاص بالطاولات لـ <strong>{BRAND_CONFIG.name}</strong></p>
+            <p>اكتب باسورد صاحب المطعم (نفس باسورد اللوحة) لتوليد الباركود الخاص بالطاولات لـ <strong>{BRAND_CONFIG.name}</strong></p>
           </div>
 
           <div className="qr-lock-card__body">
@@ -130,8 +134,8 @@ export default function QRGenerator() {
 
             {errorMsg && <p className="lock-error-msg">{errorMsg}</p>}
 
-            <button type="submit" className="unlock-btn">
-              <span>دخول النظام</span>
+            <button type="submit" className="unlock-btn" disabled={checking}>
+              {checking ? <Loader2 size={18} className="spin" /> : <span>دخول النظام</span>}
             </button>
           </div>
 

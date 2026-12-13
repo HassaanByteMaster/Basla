@@ -1,5 +1,5 @@
-import React, {
-  useState, useEffect, useRef,
+import {
+  useState, useEffect, useRef, lazy, Suspense,
   createContext, useContext, useCallback,
 } from 'react';
 import {
@@ -11,12 +11,26 @@ import {
   Flame, Sandwich, Beef, Candy, Pizza,
   Package, PlusCircle, ChefHat, Drumstick,
   ChevronDown, ChevronLeft, ChevronRight,
-  Tag, Zap, Users,
+  Zap, Users, CookingPot, Utensils, Cookie, Hamburger, Gift,
 } from 'lucide-react';
 import { BRAND_CONFIG, MENU_DATA, SLIDER_IMAGES, OFFERS_DATA } from './config';
-import QRGenerator from './QRGenerator';
-import Assistant from './Assistant';
 import './App.css';
+
+// اللوحة وصفحة الـ QR بيتحمّلوا لوحدهم لما حد يفتحهم بس، فالزبون مش بينزّل كودهم مع المنيو
+const QRGenerator = lazy(() => import('./QRGenerator'));
+const Assistant = lazy(() => import('./Assistant'));
+
+// بحث بالعربي من غير ما يفرق في الهمزات والتاء المربوطة والألف المقصورة
+const normAr = (s) => String(s || '').toLowerCase().trim()
+  .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .replace(/[\u064B-\u0652]/g, '').replace(/\s+/g, ' ');
+const MENU_CACHE_KEY = 'basla_menu_cache_v1';
+function readMenuCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(MENU_CACHE_KEY) || 'null');
+    return c && c.categories && c.categories.length ? c : null;
+  } catch { return null; }
+}
 
 // ──── Custom brand icons ────
 function FacebookIcon({ size = 20 }) {
@@ -26,16 +40,6 @@ function FacebookIcon({ size = 20 }) {
     </svg>
   );
 }
-function InstagramIcon({ size = 20 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
-      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
-    </svg>
-  );
-}
-
 // أحجام الصنف: من الشيت (variants) لو موجودة، وإلا من priceRange القديم.
 // لو مفيش حجم سعره زي السعر الأساسي، بيتضاف «عادي» بالسعر الأساسي (نفس قاعدة السيرفر بالظبط)
 const BASE_SIZE = 'عادي';
@@ -103,6 +107,9 @@ const ICON_MAP = {
   'plus-circle': PlusCircle, 'flame': Flame, 'utensils': ChefHat,
   'beef': Beef, 'candy': Candy, 'sandwich': Sandwich,
   'drumstick': Drumstick, 'pizza': Pizza, 'package': Package,
+  // الأيقونات اللي جاية من الشيت (CAT_MAP في Apps Script)
+  'cooking-pot': CookingPot, 'fork-knife': Utensils, 'cookie': Cookie, 'hamburger': Hamburger,
+  'fire': Flame, 'star': Star, 'gift': Gift, 'plus': PlusCircle,
 };
 function CatIcon({ name, size = 17 }) {
   const Icon = ICON_MAP[name] || UtensilsCrossed;
@@ -114,14 +121,12 @@ function CatIcon({ name, size = 17 }) {
 // ──────────────────────────────────────────────────────
 function ImageSlider() {
   const [cur, setCur] = useState(0);
-  const [prev, setPrev] = useState(null);
   const thumbsRef = useRef(null);
   const pauseRef = useRef(false);
   const total = SLIDER_IMAGES.length;
 
   const goTo = useCallback((n) => {
     const next = ((n % total) + total) % total;
-    setPrev(cur);
     setCur(next);
     // Scroll thumbs without scrollIntoView (no page scroll!)
     const strip = thumbsRef.current;
@@ -129,7 +134,7 @@ function ImageSlider() {
       const th = strip.children[next];
       strip.scrollTo({ left: th.offsetLeft - strip.offsetWidth / 2 + th.offsetWidth / 2, behavior: 'smooth' });
     }
-  }, [cur, total]);
+  }, [total]);
 
   // Auto-advance
   useEffect(() => {
@@ -229,7 +234,7 @@ function ImageSlider() {
             onClick={() => goTo(i)}
             aria-label={img.alt}
           >
-            <img src={img.src} alt={img.alt} loading="lazy" />
+            <img src={img.src.replace(/\.webp$/, '-t.webp')} alt={img.alt} loading="lazy" />
             {i === cur && <span className="cslider__thumb-bar" />}
           </button>
         ))}
@@ -606,7 +611,8 @@ function ItemCard({ item, delay, onItemClick, onAddEffect, category }) {
 
 // Category Section
 function CategorySection({ category, searchQuery, sectionRef, onItemClick, onAddEffect }) {
-  const filtered = category.items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase()));
+  const q = normAr(searchQuery);
+  const filtered = q ? category.items.filter(item => normAr(`${item.name} ${item.description || ''}`).includes(q)) : category.items;
   if (!filtered.length) return null;
   return (
     <section className="cat-section" ref={sectionRef} id={`cat-${category.id}`}>
@@ -638,29 +644,31 @@ function CartDrawer({ isOpen, onClose }) {
   const { items, remove, updateQty, total, count, tableNumber, clear } = useCart();
   const [status, setStatus] = useState('idle');
   const [note, setNote] = useState('');
+  const [result, setResult] = useState(null);
+  const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => { document.body.style.overflow = isOpen ? 'hidden' : ''; return () => { document.body.style.overflow = ''; }; }, [isOpen]);
 
   const handleOrder = async () => {
     if (!items.length) return;
     setStatus('sending');
-    const payload = { action: 'submitOrder', table: tableNumber, items: items.map(i => ({ name: i.name, qty: i.qty, price: i.price })), total, note, time: new Date().toLocaleString('ar-EG') };
+    const payload = { action: 'submitOrder', table: tableNumber, items: items.map(i => ({ name: i.name, qty: i.qty, price: i.price })), total, note };
     if (BRAND_CONFIG.googleSheetApiUrl) {
       try {
-        await fetch(BRAND_CONFIG.googleSheetApiUrl, {
+        // السيرفر بيرد برقم الطلب والإجمالي اللي اتحسب من المنيو، أو برسالة خطأ واضحة
+        const res = await fetch(BRAND_CONFIG.googleSheetApiUrl, {
           method: 'POST',
-          mode: 'cors',
-          headers: {
-            'Content-Type': 'text/plain;charset=utf-8'
-          },
-          body: JSON.stringify(payload)
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
         });
+        const data = await res.json().catch(() => ({}));
+        if (!data.success) throw new Error(data.error || 'حدث خطأ، حاول مرة أخرى');
+        setResult(data);
         setStatus('success');
-        setTimeout(() => { clear(); onClose(); setStatus('idle'); setNote(''); }, 2800);
+        setTimeout(() => { clear(); onClose(); setStatus('idle'); setNote(''); setResult(null); }, 4500);
       } catch (err) {
-        console.error("Error submitting order to Google Sheets API:", err);
+        setErrMsg(err?.message && !/fetch|network/i.test(err.message) ? err.message : 'مفيش اتصال بالنت، حاول مرة أخرى');
         setStatus('error');
-        setTimeout(() => setStatus('idle'), 3000);
       }
     } else {
       await new Promise(r => setTimeout(r, 1400));
@@ -680,8 +688,15 @@ function CartDrawer({ isOpen, onClose }) {
         <div className="drawer__table-chip"><Hash size={13} strokeWidth={2.5} /> طاولة رقم <strong>{tableNumber}</strong></div>
 
         {status === 'sending' && <div className="drawer__state"><Loader2 size={48} className="spin" /><p>جاري إرسال طلبك...</p></div>}
-        {status === 'success' && <div className="drawer__state"><div className="success-icon"><Check size={38} strokeWidth={3} /></div><h3>تم إرسال طلبك! 🎉</h3><p>سيصل طلبك قريباً — شكراً لك</p></div>}
-        {status === 'error' && <div className="drawer__err"><p>⚠️ حدث خطأ، حاول مرة أخرى</p><button className="retry-btn" onClick={() => setStatus('idle')}>إعادة المحاولة</button></div>}
+        {status === 'success' && (
+          <div className="drawer__state">
+            <div className="success-icon"><Check size={38} strokeWidth={3} /></div>
+            <h3>تم إرسال طلبك! 🎉</h3>
+            {result?.orderId && <p>رقم طلبك <strong>#{result.orderId}</strong>{result.total ? ` · الإجمالي ${result.total} ${BRAND_CONFIG.currency}` : ''}</p>}
+            <p>سيصل طلبك قريباً — شكراً لك</p>
+          </div>
+        )}
+        {status === 'error' && <div className="drawer__err"><p>⚠️ {errMsg}</p><button className="retry-btn" onClick={() => setStatus('idle')}>إعادة المحاولة</button></div>}
 
         {status === 'idle' && (
           !items.length
@@ -762,24 +777,26 @@ function ItemDetailModal({ item, category, onClose, onAdd }) {
 
   const getCategoryImage = (catId) => {
     const maps = {
-      koshary: "/Images/672688994_122127123633050215_6655007981988485268_n.jpg",
-      sweets: "/Images/708700887_122130519231050215_8390209153081266837_n.jpg",
-      tajeen: "/Images/706477052_122130120453050215_8515994582264094129_n.jpg",
-      'crepe-chicken': "/Images/702637444_122129861583050215_2024559277383344822_n.jpg",
-      'crepe-meat': "/Images/702637444_122129861583050215_2024559277383344822_n.jpg",
-      'crepe-sweet': "/Images/702637444_122129861583050215_2024559277383344822_n.jpg",
-      shawarma: "/Images/690574064_122128559133050215_2724818770922357598_n.jpg",
-      chicken: "/Images/712269033_122130889827050215_3135680032512992590_n.jpg",
-      syrian: "/Images/720656374_989270923988781_6706559874247879838_n.jfif",
+      koshary: "/Images/672688994_122127123633050215_6655007981988485268_n.webp",
+      sweets: "/Images/708700887_122130519231050215_8390209153081266837_n.webp",
+      tajeen: "/Images/706477052_122130120453050215_8515994582264094129_n.webp",
+      'crepe-chicken': "/Images/702637444_122129861583050215_2024559277383344822_n.webp",
+      'crepe-meat': "/Images/702637444_122129861583050215_2024559277383344822_n.webp",
+      'crepe-sweet': "/Images/702637444_122129861583050215_2024559277383344822_n.webp",
+      shawarma: "/Images/690574064_122128559133050215_2724818770922357598_n.webp",
+      chicken: "/Images/712269033_122130889827050215_3135680032512992590_n.webp",
+      syrian: "/Images/720656374_989270923988781_6706559874247879838_n.webp",
     };
-    return maps[catId] || "/Images/672688994_122127123633050215_6655007981988485268_n.jpg";
+    return maps[catId] || "/Images/672688994_122127123633050215_6655007981988485268_n.webp";
   };
 
   const handleAdd = (e) => {
-    const cartId = hasMultiSize ? `${item.id}-${sizeIdx}` : item.id;
+    const note = instructions.trim();
+    // التعليمات جزء من مفتاح السلة، عشان نفس الصنف بتعليمات مختلفة يفضل سطرين منفصلين
+    const cartId = (hasMultiSize ? `${item.id}-${sizeIdx}` : item.id) + (note ? `|${note}` : '');
     const baseLabel = hasMultiSize && activeSize.label !== BASE_SIZE ? `${item.name} (${activeSize.label})` : item.name;
     const cartLabel = category && category.name ? `${baseLabel} - ${category.name}` : baseLabel;
-    const finalLabel = instructions.trim() ? `${cartLabel} [${instructions}]` : cartLabel;
+    const finalLabel = note ? `${cartLabel} [${note.replace(/[[\]]/g, '')}]` : cartLabel;
 
     onAdd({
       cartId,
@@ -903,9 +920,10 @@ function MenuPage() {
   const [theme, setTheme] = useState(BRAND_CONFIG.defaultTheme);
   const [cartOpen, setCartOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [menuData, setMenuData] = useState(MENU_DATA);
-  const [isLoading, setIsLoading] = useState(false);
-  const [activeCat, setActiveCat] = useState(MENU_DATA.categories[0].id);
+  // آخر منيو محفوظ بيظهر على طول، والجديد بيتجاب من الشيت في الخلفية
+  const [menuData, setMenuData] = useState(() => readMenuCache() || MENU_DATA);
+  const [isLoading, setIsLoading] = useState(() => !!BRAND_CONFIG.googleSheetApiUrl && !readMenuCache());
+  const [activeCat, setActiveCat] = useState(() => (readMenuCache() || MENU_DATA).categories[0].id);
   const sectionRefs = useRef({});
   const observerRef = useRef(null);
   const { tableNumber, add, isReadOnly } = useCart();
@@ -922,27 +940,18 @@ function MenuPage() {
   // Fetch dynamic categories/items from Google Sheet Apps Script API if configured
   useEffect(() => {
     if (!BRAND_CONFIG.googleSheetApiUrl) return;
-    setIsLoading(true);
     fetch(`${BRAND_CONFIG.googleSheetApiUrl}?action=getMenu`)
       .then(res => res.json())
       .then(data => {
         if (data && data.categories && data.categories.length > 0) {
           setMenuData(data);
+          setActiveCat(cur => (data.categories.some(c => c.id === cur) ? cur : data.categories[0].id));
+          try { localStorage.setItem(MENU_CACHE_KEY, JSON.stringify(data)); } catch { /* المساحة مليانة */ }
         }
         setIsLoading(false);
       })
-      .catch(err => {
-        console.error("Error fetching menu from Google Sheets API:", err);
-        setIsLoading(false); // Falls back to local MENU_DATA
-      });
+      .catch(() => setIsLoading(false)); // لو النت فاصل بيفضل المنيو المحفوظ أو الافتراضي
   }, []);
-
-  // Update active category when menuData loads dynamically
-  useEffect(() => {
-    if (menuData && menuData.categories && menuData.categories.length > 0) {
-      setActiveCat(menuData.categories[0].id);
-    }
-  }, [menuData]);
 
   useEffect(() => {
     if (isLoading) return;
@@ -1001,8 +1010,9 @@ function MenuPage() {
     }, 600);
   };
 
-  const visibleCats = query
-    ? menuData.categories.filter(c => c.items.some(i => i.name.toLowerCase().includes(query.toLowerCase())))
+  const nq = normAr(query);
+  const visibleCats = nq
+    ? menuData.categories.filter(c => c.items.some(i => normAr(`${i.name} ${i.description || ''}`).includes(nq)))
     : menuData.categories;
 
   return (
@@ -1088,12 +1098,12 @@ function MenuPage() {
 export default function App() {
   const page = new URLSearchParams(window.location.search).get('page');
 
-  if (page === 'qr') {
-    return <QRGenerator />;
-  }
-
-  if (page === 'assistant') {
-    return <Assistant />;
+  if (page === 'qr' || page === 'assistant') {
+    return (
+      <Suspense fallback={<div className="page-loading"><Loader2 size={34} className="spin icon-orange" /></div>}>
+        {page === 'qr' ? <QRGenerator /> : <Assistant />}
+      </Suspense>
+    );
   }
 
   return <CartProvider><MenuPage /></CartProvider>;

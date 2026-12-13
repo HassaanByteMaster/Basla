@@ -113,9 +113,9 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
       notify(list.length > 1 ? `${list.length} أوردرات جديدة` : `أوردر جديد #${list[0].id}`, list.map((o) => `${tableLabel(o.table)} · ${o.total} ج.م`).join('\n'));
     }
     showToast(list.length > 1 ? `${list.length} أوردرات جديدة وصلت` : `أوردر جديد #${list[0].id} · ${tableLabel(list[0].table)}`, 'new', 4500);
-    // الأوردرات اللي جاية من منيو الـ QR بس (ملاحظتها الداخلية فاضية)
+    // الأوردرات اللي جاية من منيو الـ QR بس
     if (settings.autoKitchenIncoming) {
-      list.filter((o) => !o.internalNote).reduce((p, o) => p.then(() => doPrint(o, 'kitchen')), Promise.resolve());
+      list.filter((o) => o.source === 'qr').reduce((p, o) => p.then(() => doPrint(o, 'kitchen')), Promise.resolve());
     }
   }, [alertsOn, showToast, settings.autoKitchenIncoming, doPrint]);
 

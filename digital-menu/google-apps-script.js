@@ -545,7 +545,6 @@ function doPost(e) {
   catch (err) { return _json({ error: 'Invalid JSON: ' + err.message }); }
 
   if (payload.action === 'submitOrder')  return _handleSubmitOrder(ss, payload);
-  if (payload.action === 'updateStatus') return _handleUpdateStatus(ss, payload);
   if (String(payload.action || '').indexOf('assistant') === 0) return _assistantRoute(ss, payload);
   return _json({ error: 'Unknown action: ' + payload.action });
 }
@@ -555,20 +554,7 @@ function _handleSubmitOrder(ss, payload) {
   return _json(_aiSubmitCustomerOrder(ss, payload));
 }
 
-function _handleUpdateStatus(ss, payload) {
-  var sh = ss.getSheetByName(SH.ORDERS);
-  if (!sh) return _json({ error: 'Orders sheet not found.' });
-
-  var data = sh.getRange(4, 1, sh.getLastRow(), 1).getValues();
-  for (var i = 0; i < data.length; i++) {
-    if (String(data[i][0]) === String(payload.orderId)) {
-      sh.getRange(i + 4, 7).setValue(payload.status);
-      if (typeof _aiDirty === 'function') _aiDirty();
-      return _json({ success: true, orderId: payload.orderId, status: payload.status });
-    }
-  }
-  return _json({ error: 'Order #' + payload.orderId + ' not found.' });
-}
+// تغيير الحالة بقى من اللوحة بس (بالباسورد). المسار القديم updateStatus كان مفتوح لأي حد من غير باسورد.
 
 function _serveMenu(ss) {
   var sh = ss.getSheetByName(SH.MENU);

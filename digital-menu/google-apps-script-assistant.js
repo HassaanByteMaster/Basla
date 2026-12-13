@@ -40,7 +40,9 @@ var AI = {
   POPULAR_COUNT: 12,
   HIDDEN: '✗ مخفي',
   SHOWN: '✓ متوفر',
-  ORDER_COLS: 10,          // A..H زي ما هي + I اسم العميل + J موبايل العميل
+  ORDER_COLS: 11,          // A..H زي ما هي + I اسم العميل + J موبايل العميل + K المصدر
+  QR_MAX_PER_TABLE: 6,     // أقصى عدد أوردرات من منيو الزبون لنفس الطاولة في 10 دقايق
+  QR_WINDOW_SEC: 600,
   CUSTOMERS_SHEET: '👥 العملاء',
   MAX_IMAGE_B64: 6 * 1024 * 1024,
   IMG_FOLDER_NAME: 'صور منيو بصلة مصر',
@@ -82,6 +84,13 @@ var AI_STATUS = {
   new: 'جديد 🔴', preparing: 'قيد التحضير 🟡', ready: 'جاهز للتسليم 🟢', delivered: 'تم التسليم ✅', cancelled: 'ملغي ❌',
 };
 var AI_ACTIVE_KEYS = ['new', 'preparing', 'ready'];
+// مصدر الأوردر في عمود K. الأوردرات القديمة كانت بتكتب المصدر في الملاحظة الداخلية (H)
+var AI_SOURCES = { qr: 'منيو QR', cashier: 'الكاشير', assistant: 'المساعد' };
+var AI_LEGACY_SOURCE = { 'شاشة الكاشير': 'cashier', 'سجّله المساعد': 'assistant' };
+function _aiSourceKey(label) {
+  for (var k in AI_SOURCES) if (AI_SOURCES[k] === label) return k;
+  return label ? 'other' : '';
+}
 var AI_WEEKDAYS = ['الأحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت'];
 
 // ───────────────────────── تفعيل الصلاحيات ─────────────────────────
@@ -105,7 +114,7 @@ var AI_ROUTES = {
   assistantLive:         { role: 'cashier', fn: function(ss, p, who) { return _aiLive(ss, who); } },
   assistantSetStatus:    { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiWriteStatus(ss, p.orderId, p.status); }); } },
   assistantCreateOrder:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiCreateOrderDirect(ss, p); }); } },
-  assistantOrders:       { role: 'cashier', fn: function(ss, p) { return _aiOrdersList(ss, p.filters || {}); } },
+  assistantOrders:       { role: 'cashier', fn: function(ss, p, who) { return _aiOrdersList(ss, p.filters || {}, who); } },
   assistantOrderUpdate:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiUpdateOrder(ss, p.orderId, p.changes || {}); }); } },
   assistantMenuSave:     { role: 'owner',   fn: function(ss, p) { return _aiLocked(function() { return _aiMenuSave(ss, p.item || {}); }); } },
   assistantPins:         { role: 'owner',   fn: function(ss, p) { return _aiSavePins(p.pins); } },
@@ -457,14 +466,14 @@ function _aiToolDecls(role) {
     });
     tools.push({
       name: 'analyze',
-      description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. group_by customer = أحسن العملاء (الطلبات اللي فيها موبايل بس). أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
+      description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. group_by customer = أحسن العملاء (الطلبات اللي فيها موبايل بس). group_by source = منيو QR مقابل الكاشير مقابل المساعد. أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
       parameters: {
         type: 'object',
         properties: {
           period: { type: 'string', enum: ['today', 'yesterday', 'this_week', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'custom', 'all'] },
           from: { type: 'string', description: 'yyyy-MM-dd لو custom' },
           to: { type: 'string', description: 'yyyy-MM-dd شامل لو custom' },
-          group_by: { type: 'string', enum: ['none', 'day', 'weekday', 'hour', 'item', 'category', 'table', 'status', 'customer'] },
+          group_by: { type: 'string', enum: ['none', 'day', 'weekday', 'hour', 'item', 'category', 'table', 'status', 'customer', 'source'] },
           metric: { type: 'string', enum: ['revenue', 'orders', 'qty', 'avg'] },
           compare: { type: 'string', enum: ['none', 'previous_period', 'same_period_last_week'] },
           weekdays: { type: 'array', items: { type: 'integer' }, description: '0=الأحد ... 6=السبت' },
@@ -726,7 +735,7 @@ function _aiCommitOrder(ss, data, source) {
   _aiEnsureOrderCols(sh);
   var id = _aiNextOrderId(sh);
   var total = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
-  var row = [id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, source || 'سجّله المساعد', cust.name, cust.phone];
+  var row = [id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, '', cust.name, cust.phone, source || AI_SOURCES.assistant];
   sh.appendRow(row);
   sh.setRowHeight(sh.getLastRow(), 34);
   _aiDirty(!!cust.phone);
@@ -738,7 +747,7 @@ function _aiCreateOrderDirect(ss, p) {
   var cache = CacheService.getScriptCache();
   var cid = p.clientId ? 'ai_cid_' + String(p.clientId).slice(0, 60) : '';
   if (cid && cache.get(cid)) return JSON.parse(cache.get(cid));
-  var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines, customer: p.customer }, 'شاشة الكاشير');
+  var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines, customer: p.customer }, AI_SOURCES.cashier);
   if (cid && out.success) cache.put(cid, JSON.stringify(out), 21600);
   return out;
 }
@@ -750,6 +759,8 @@ function _aiUpdateOrder(ss, orderId, changes) {
   _aiEnsureOrderCols(sh);
   var row = sh.getRange(f.row, 1, 1, AI.ORDER_COLS).getValues()[0];
   var oldPhone = _aiPhone(row[9]);
+  var legacy = AI_LEGACY_SOURCE[String(row[7] || '').trim()];
+  if (legacy && !row[10]) { row[10] = AI_SOURCES[legacy]; row[7] = ''; }
 
   if (changes.lines) {
     var priced = _aiPriceLines(_aiMenu(ss), changes.lines);
@@ -1123,10 +1134,14 @@ function _aiParseItems(text) {
 }
 
 function _aiRowToOrder(r) {
+  var h = String(r[7] || '').trim();
+  var legacy = AI_LEGACY_SOURCE[h];
+  var src = String(r[10] || '').trim();
   return {
+    source: src ? _aiSourceKey(src) : (legacy || 'qr'),
     id: r[0], time: r[1], table: String(r[2]), itemsText: String(r[3] || ''), lines: _aiParseItems(r[3]),
     note: String(r[4] || ''), total: _aiMoney(r[5]), status: String(r[6] || ''), key: _aiStatusKey(r[6]),
-    internalNote: String(r[7] || ''), customerName: String(r[8] || '').trim(), customerPhone: _aiPhone(r[9]),
+    internalNote: legacy ? '' : h, customerName: String(r[8] || '').trim(), customerPhone: _aiPhone(r[9]),
   };
 }
 
@@ -1154,7 +1169,7 @@ function _aiOrderPublic(o) {
     id: o.id, time: _aiStamp(o.time),
     minutes: Math.max(0, Math.round((Date.now() - o.time.getTime()) / 60000)),
     table: o.table, lines: o.lines, itemsText: o.itemsText, note: o.note,
-    total: o.total, status: o.key || o.status, internalNote: o.internalNote,
+    total: o.total, status: o.key || o.status, internalNote: o.internalNote, source: o.source,
     customerName: o.customerName, customerPhone: o.customerPhone,
   };
 }
@@ -1167,7 +1182,7 @@ function _aiMoney(v) {
 }
 
 // filters: { q, status, table, from, to (yyyy-MM-dd) | fromDate, toDate, limit, offset }
-function _aiOrdersList(ss, f) {
+function _aiOrdersList(ss, f, role) {
   var list = _aiReadOrders(ss).reverse();
   var from = f.fromDate || (f.from ? _aiDay(f.from) : null);
   var to = f.toDate || (f.to ? _aiAddDays(_aiDay(f.to), 1) : null);
@@ -1189,7 +1204,7 @@ function _aiOrdersList(ss, f) {
   var revenue = list.filter(function(o) { return o.key !== 'cancelled'; }).reduce(function(s, o) { return s + o.total; }, 0);
   var offset = Math.max(0, Number(f.offset) || 0);
   var limit = Math.max(1, Math.min(200, Number(f.limit) || 60));
-  return { success: true, total: total, revenue: revenue, orders: list.slice(offset, offset + limit).map(_aiOrderPublic) };
+  return { success: true, total: total, revenue: role === 'cashier' ? null : revenue, orders: list.slice(offset, offset + limit).map(_aiOrderPublic) };
 }
 
 // ───────────────────────── الفترات ─────────────────────────
@@ -1278,6 +1293,7 @@ function _aiAnalyze(ss, q) {
       case 'table':    return o.table;
       case 'status':   return o.key || 'other';
       case 'customer': return o.customerPhone;
+      case 'source':   return o.source;
       default:         return 'all';
     }
   }
@@ -1331,6 +1347,7 @@ function _aiAnalyze(ss, q) {
     if (groupBy === 'status') return { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز', delivered: 'اتسلّم', cancelled: 'ملغي' }[k] || k;
     if (groupBy === 'table') return 'طاولة ' + k;
     if (groupBy === 'customer') return custName[k] ? custName[k] + ' · ' + k : k;
+    if (groupBy === 'source') return AI_SOURCES[k] || 'تاني';
     return k;
   };
   var out = Object.keys(cur.groups).map(function(k) {
@@ -1485,13 +1502,14 @@ function _aiCleanCustomer(c) {
 function _aiEnsureOrderCols(sh) {
   var cache = CacheService.getScriptCache();
   if (cache.get('ai_ordcols')) return;
-  var h = sh.getRange(3, 9, 1, 2).getValues()[0];
-  if (!h[0] || !h[1]) {
-    sh.getRange(3, 9, 1, 2).setValues([['اسم العميل', 'موبايل العميل']]);
+  var h = sh.getRange(3, 9, 1, 3).getValues()[0];
+  if (!h[0] || !h[1] || !h[2]) {
+    sh.getRange(3, 9, 1, 3).setValues([['اسم العميل', 'موبايل العميل', 'المصدر']]);
     try {
-      sh.getRange(3, 8).copyFormatToRange(sh, 9, 10, 3, 3);
+      sh.getRange(3, 8).copyFormatToRange(sh, 9, 11, 3, 3);
       sh.setColumnWidth(9, 140);
       sh.setColumnWidth(10, 130);
+      sh.setColumnWidth(11, 100);
     } catch (e) { console.warn(e); }
   }
   try { sh.getRange('J4:J').setNumberFormat('@'); } catch (e) { console.warn(e); }
@@ -1826,30 +1844,41 @@ function onEdit(e) {
 // السعر بيتحسب هنا من شيت المنيو (مش من موبايل الزبون)، والرقم بيتاخد جوه قفل عشان ميتكررش
 function _aiSubmitCustomerOrder(ss, payload) {
   _AI_MEMO = {};
-  var reqLines = (payload.items || []).map(function(it) {
-    var parsed = _aiParseItems((Number(it.qty) || 1) + '× ' + String(it.name || ''))[0] || {};
-    return { name: parsed.name || String(it.name || ''), size: it.variant != null ? String(it.variant) : (parsed.size || ''), qty: Number(it.qty) || 1, clientPrice: Number(it.price) || 0 };
-  }).filter(function(l) { return l.name && l.qty > 0; });
+  var reqLines = (payload.items || []).slice(0, 40).map(function(it) {
+    var parsed = _aiParseItems((Math.max(1, Math.min(50, parseInt(it.qty, 10) || 1))) + '× ' + String(it.name || '').slice(0, 200))[0] || {};
+    return {
+      name: parsed.name || String(it.name || ''), size: it.variant != null ? String(it.variant) : (parsed.size || ''),
+      qty: parsed.qty || 1, extra: parsed.extra || '', clientPrice: Math.max(0, Number(it.price) || 0),
+    };
+  }).filter(function(l) { return l.name; });
   if (!reqLines.length) return { error: 'السلة فاضية.' };
+  var table = String(payload.table || '').trim().slice(0, 20) || '1';
+
+  // حماية بسيطة من الإزعاج: نفس الطاولة متقدرش تبعت أكتر من 6 أوردرات في 10 دقايق
+  var cache = CacheService.getScriptCache();
+  var rk = 'ai_qr_' + _aiNorm(table);
+  var sent = Number(cache.get(rk) || 0);
+  if (sent >= AI.QR_MAX_PER_TABLE) return { error: 'اتبعت طلبات كتير من الطاولة دي. لو محتاج حاجة كلّم الكاشير.' };
 
   return _aiLocked(function() {
     var sh = ss.getSheetByName(SH.ORDERS);
     if (!sh) return { error: 'Orders sheet not found. Run setupDatabase() first.' };
-    var priced = _aiPriceLines(_aiMenu(ss), reqLines);
-    var lines, total, internal = '';
-    if (!priced.problems.length) {
-      lines = priced.lines;
-      total = lines.reduce(function(s, l) { return s + l.total; }, 0);
-    } else {
-      // صنف مش لاقيينه في المنيو (اتشال أو اتغير اسمه): الأوردر بيتسجل برضه، بس بعلامة للكاشير يراجع السعر
-      lines = reqLines.map(function(l) { return { name: l.name, size: l.size, qty: l.qty, category: '', total: l.clientPrice * l.qty }; });
-      total = Math.round(Number(payload.total) || lines.reduce(function(s, l) { return s + l.total; }, 0));
-      internal = '⚠️ راجع السعر: ' + priced.problems.map(function(p) { return p.requested; }).join('، ');
-    }
+    _aiEnsureOrderCols(sh);
+    var menu = _aiMenu(ss);
+    var missing = [];
+    // كل سطر بيتسعّر من المنيو. لو صنف مش موجود (اتشال أو اتغير اسمه) بيتسجل بسعر الزبون وعليه علامة للمراجعة
+    var lines = reqLines.map(function(l) {
+      var r = _aiPriceLine(menu, l);
+      if (r.line) { r.line.extra = l.extra.slice(0, 120); return r.line; }
+      missing.push(l.name);
+      return { name: l.name, size: l.size, qty: l.qty, category: '', extra: l.extra.slice(0, 120), total: l.clientPrice * l.qty };
+    });
+    var total = Math.round(lines.reduce(function(s, l) { return s + l.total; }, 0));
+    var internal = missing.length ? '⚠️ راجع السعر: ' + missing.join('، ') : '';
     var id = _aiNextOrderId(sh);
-    var table = String(payload.table || '').trim() || '1';
-    sh.appendRow([id, new Date(), table, _aiItemsString(lines), String(payload.note || '').trim().slice(0, 300), total, AI_STATUS.new, internal]);
+    sh.appendRow([id, new Date(), table, _aiItemsString(lines), String(payload.note || '').trim().slice(0, 300), total, AI_STATUS.new, internal, '', '', AI_SOURCES.qr]);
     sh.setRowHeight(sh.getLastRow(), 34);
+    cache.put(rk, String(sent + 1), AI.QR_WINDOW_SEC);
     _aiDirty();
     return { success: true, orderId: id, total: total };
   });

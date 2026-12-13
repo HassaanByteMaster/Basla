@@ -21,6 +21,7 @@ function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint }) {
       <header>
         <span className="ax-order__id">#{order.id}</span>
         <span className="ax-order__table">{tableLabel(order.table)}</span>
+        {order.source === 'qr' && <i className="ax-src" title="من منيو الزبون">QR</i>}
         <span className={`ax-order__time${late ? ' late' : order.minutes >= 12 ? ' warn' : ''}`}>
           {late ? <AlarmClock size={13} /> : <Clock size={13} />} {order.minutes} د
         </span>
@@ -32,8 +33,8 @@ function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint }) {
         ))}
       </ul>
       {order.note && <div className="ax-order__note">{order.note}</div>}
-      {order.internalNote && order.internalNote !== 'شاشة الكاشير' && order.internalNote !== 'سجّله المساعد' && (
-        <div className="ax-order__inote">{order.internalNote}</div>
+      {order.internalNote && (
+        <div className={`ax-order__inote${order.internalNote.startsWith('⚠️') ? ' is-warn' : ''}`}>{order.internalNote}</div>
       )}
       <footer>
         <b>{money(order.total)}</b>

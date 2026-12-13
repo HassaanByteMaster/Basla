@@ -2713,3 +2713,5 @@
 .icon-orange {
   color: var(--primary) !important;
 }
+/* تحميل اللوحة وصفحة الـ QR */
+.page-loading { min-height: 100dvh; display: grid; place-items: center; background: #0B0A09; }
