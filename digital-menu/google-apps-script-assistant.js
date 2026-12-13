@@ -1,21 +1,22 @@
 /**
  * ═══════════════════════════════════════════════════════════
- *  🧅  بصلة مصر — المساعد الذكي (Gemini)  v2
+ *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v3
  * ═══════════════════════════════════════════════════════════
  *  انسخ الملف ده كملف (assistant.gs) في نفس مشروع Apps Script
- *  بتاع google-apps-script.js. بيستخدم نفس الثوابت SH و STATUSES ونفس
- *  الدوال _serveMenu و _json.
+ *  بتاع google-apps-script.js. بيستخدم SH و CAT_MAP و _serveMenu و _json.
  *
  *  الإعداد (مرة واحدة):
  *    Project Settings ← Script Properties ← ضيف:
  *      GEMINI_API_KEY   = مفتاح Gemini من aistudio.google.com
- *      ASSISTANT_PIN    = باسورد صفحة المساعد (للصاحب والكاشير)
+ *      ASSISTANT_PIN    = باسورد صاحب المطعم (كل الصلاحيات)
+ *      CASHIER_PIN      = (اختياري) باسورد الكاشير: لايف، وكاشير، وطلبات بس
  *      GEMINI_MODEL     = (اختياري) اسم الموديل، الافتراضي تحت
  *    شغّل authorizeAssistant مرة من المحرر ووافق على الصلاحيات
  *    وبعدين: Deploy ← Manage deployments ← Edit ← New version
  *
- *  كل حاجة بتكتب في الشيت من الشات (أوردر، حالة، منيو) بتطلع كـ «كارت»
- *  والمستخدم لازم يدوس تأكيد. أزرار اللوحة اللايف بتغيّر الحالة على طول.
+ *  التعديلات من الشات بتطلع «كارت» لازم يتأكد. التعديلات من شاشات اللوحة
+ *  (زرار حفظ، زرار حالة) بتتنفذ على طول لأن الضغطة نفسها هي التأكيد.
+ *  الأسعار دايماً بتتحسب هنا من شيت المنيو، ومش بتيجي من المتصفح أبداً.
  * ═══════════════════════════════════════════════════════════
  */
 
@@ -33,16 +34,19 @@ var AI = {
   ORDERS_FIRST_ROW: 4,
   MENU_FIRST_ROW: 4,
   LIVE_SCAN_ROWS: 400,
+  LATE_MINUTES: 20,
+  POPULAR_DAYS: 14,
+  POPULAR_COUNT: 12,
   HIDDEN: '✗ مخفي',
   SHOWN: '✓ متوفر',
 };
 
-// مفاتيح الحالات اللي الواجهة والموديل بيستخدموها ← نص الحالة في الشيت
 // (مكتوبة هنا مباشرة ومش من STATUSES، عشان ترتيب تحميل الملفات في Apps Script ميأثرش)
 var AI_STATUS = {
   new: 'جديد 🔴', preparing: 'قيد التحضير 🟡', ready: 'جاهز للتسليم 🟢', delivered: 'تم التسليم ✅', cancelled: 'ملغي ❌',
 };
 var AI_ACTIVE_KEYS = ['new', 'preparing', 'ready'];
+var AI_WEEKDAYS = ['الأحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت'];
 
 // ───────────────────────── تفعيل الصلاحيات ─────────────────────────
 // شغّلها مرة واحدة من المحرر (Run) عشان جوجل يطلب إذن الاتصال بـ Gemini
@@ -53,44 +57,82 @@ function authorizeAssistant() {
 }
 
 // ───────────────────────── نقطة الدخول ─────────────────────────
-// بتتنادي من doPost في google-apps-script.js
+// كل action ليه أقل دور مسموح بيه
+var AI_ROUTES = {
+  assistantLogin:        { role: 'cashier', fn: function(ss, p, who) { return _aiBootstrap(ss, who); } },
+  assistantBootstrap:    { role: 'cashier', fn: function(ss, p, who) { return _aiBootstrap(ss, who); } },
+  assistantChat:         { role: 'cashier', fn: function(ss, p, who) { return _aiChat(ss, p, who); } },
+  assistantConfirm:      { role: 'cashier', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
+  assistantConfirmOrder: { role: 'cashier', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
+  assistantLive:         { role: 'cashier', fn: function(ss, p, who) { return _aiLive(ss, who); } },
+  assistantSetStatus:    { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiWriteStatus(ss, p.orderId, p.status); }); } },
+  assistantCreateOrder:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiCreateOrderDirect(ss, p); }); } },
+  assistantOrders:       { role: 'cashier', fn: function(ss, p) { return _aiOrdersList(ss, p.filters || {}); } },
+  assistantOrderUpdate:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiUpdateOrder(ss, p.orderId, p.changes || {}); }); } },
+  assistantMenuSave:     { role: 'owner',   fn: function(ss, p) { return _aiLocked(function() { return _aiMenuSave(ss, p.item || {}); }); } },
+  assistantPins:         { role: 'owner',   fn: function(ss, p) { return _aiSavePins(p.pins); } },
+  assistantDashboard:    { role: 'owner',   fn: function(ss, p) { return _aiDashboard(ss, p.range || {}); } },
+  assistantAnalyze:      { role: 'owner',   fn: function(ss, p) { return _aiAnalyze(ss, p.query || {}); } },
+};
+
 function _assistantRoute(ss, payload) {
   var auth = _aiCheckPin(payload.pin);
   if (!auth.ok) return _json({ error: auth.error, code: 'AUTH' });
 
+  var route = AI_ROUTES[payload.action];
+  if (!route) return _json({ error: 'Unknown assistant action' });
+  if (route.role === 'owner' && auth.role !== 'owner') return _json({ error: 'الصلاحية دي لصاحب المطعم بس.', code: 'FORBIDDEN' });
+
   try {
-    switch (payload.action) {
-      case 'assistantLogin':        return _json({ success: true, brand: 'بصلة مصر' });
-      case 'assistantChat':         return _json(_aiChat(ss, payload));
-      case 'assistantConfirm':
-      case 'assistantConfirmOrder': return _json(_aiConfirm(ss, payload));
-      case 'assistantLive':         return _json(_aiLive(ss));
-      case 'assistantSetStatus':    return _json(_aiSetStatusDirect(ss, payload));
-      default:                      return _json({ error: 'Unknown assistant action' });
-    }
+    return _json(route.fn(ss, payload, auth.role));
   } catch (err) {
     console.error(err);
     return _json({ error: 'حصلت مشكلة في السيرفر: ' + err.message });
   }
 }
 
-// ───────────────────────── الباسورد ─────────────────────────
+function _aiLocked(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// ───────────────────────── الباسورد والأدوار ─────────────────────────
 function _aiCheckPin(pin) {
-  var real = PropertiesService.getScriptProperties().getProperty('ASSISTANT_PIN');
-  if (!real) return { ok: false, error: 'لسه محدش حط ASSISTANT_PIN في Script Properties.' };
+  var props = PropertiesService.getScriptProperties();
+  var owner = props.getProperty('ASSISTANT_PIN');
+  var cashier = props.getProperty('CASHIER_PIN');
+  if (!owner) return { ok: false, error: 'لسه محدش حط ASSISTANT_PIN في Script Properties.' };
 
   var cache = CacheService.getScriptCache();
   var fails = Number(cache.get('ai_fails') || 0);
   if (fails >= AI.LOCK_MAX_FAILS) return { ok: false, error: 'محاولات كتير غلط. استنى 10 دقايق وجرب تاني.' };
-  if (String(pin || '') !== real) {
-    cache.put('ai_fails', String(fails + 1), AI.LOCK_WINDOW_SEC);
-    return { ok: false, error: 'الباسورد غلط.' };
-  }
-  return { ok: true };
+  var p = String(pin || '');
+  if (p && p === owner) return { ok: true, role: 'owner' };
+  if (p && cashier && p === cashier) return { ok: true, role: 'cashier' };
+  cache.put('ai_fails', String(fails + 1), AI.LOCK_WINDOW_SEC);
+  return { ok: false, error: 'الباسورد غلط.' };
+}
+
+// ───────────────────────── أول تحميل للوحة ─────────────────────────
+function _aiBootstrap(ss, role) {
+  var rows = _aiMenuRows(ss);
+  var menu = rows
+    .filter(function(r) { return role === 'owner' || !r.hidden; })
+    .map(_aiMenuRowPublic);
+  return {
+    success: true,
+    role: role,
+    brand: 'بصلة مصر',
+    categories: _aiCategories(rows),
+    menu: menu,
+    popular: _aiPopular(ss, rows),
+    pins: _aiGetPins(),
+  };
 }
 
 // ───────────────────────── المحادثة ─────────────────────────
-function _aiChat(ss, payload) {
+function _aiChat(ss, payload, role) {
   var key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
   if (!key) return { error: 'لسه محدش حط GEMINI_API_KEY في Script Properties.' };
 
@@ -108,13 +150,14 @@ function _aiChat(ss, payload) {
     msg = transcript = tr.text;
   }
   if (!msg) return { error: 'الرسالة فاضية.' };
+  if (payload.context) msg = '[المستخدم فاتح دلوقتي: ' + String(payload.context).slice(0, 200) + ']\n' + msg;
   contents.push({ role: 'user', parts: [{ text: msg }] });
 
-  var ctx = { ss: ss, menu: _aiMenu(ss), actions: [], report: null };
+  var ctx = { ss: ss, role: role, menu: _aiMenu(ss), actions: [], report: null };
   var body = {
-    systemInstruction: { parts: [{ text: _aiSystemPrompt(ctx.menu) }] },
+    systemInstruction: { parts: [{ text: _aiSystemPrompt(ctx.menu, role) }] },
     contents: contents,
-    tools: [{ functionDeclarations: _aiToolDecls() }],
+    tools: [{ functionDeclarations: _aiToolDecls(role) }],
     generationConfig: { temperature: 0.3 },
   };
 
@@ -174,12 +217,10 @@ function _aiCallGemini(key, body) {
         lastErr = 'Gemini مردش برد مفهوم.';
         break;
       }
-      if (code === 400 || code === 401 || code === 403) {
-        return { error: 'مشكلة في مفتاح Gemini أو الطلب: ' + msg };
-      }
+      if (code === 400 || code === 401 || code === 403) return { error: 'مشكلة في مفتاح Gemini أو الطلب: ' + msg };
       lastErr = msg;
-      if (code === 404) break;                                   // الموديل مش موجود: جرّب اللي بعده
-      if (code === 429 || code >= 500) { Utilities.sleep(1200 * (attempt + 1)); continue; }  // زحمة: استنى وجرّب
+      if (code === 404) break;
+      if (code === 429 || code >= 500) { Utilities.sleep(1200 * (attempt + 1)); continue; }
       break;
     }
   }
@@ -188,7 +229,6 @@ function _aiCallGemini(key, body) {
 }
 
 // ───────────────────────── الفويس ─────────────────────────
-// بيحوّل التسجيل لنص الأول، وبعدين النص بيمشي في نفس طريق المحادثة العادي
 function _aiTranscribe(key, audio) {
   var data = String(audio.data || '');
   if (data.length > AI.MAX_AUDIO_B64) return { error: 'التسجيل طويل. خليه أقل من دقيقة.' };
@@ -211,9 +251,10 @@ function _aiTranscribe(key, audio) {
 }
 
 // ───────────────────────── التعليمات ─────────────────────────
-function _aiSystemPrompt(menu) {
+function _aiSystemPrompt(menu, role) {
   var tz = Session.getScriptTimeZone();
-  var now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm (EEEE)');
+  var now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  var dow = AI_WEEKDAYS[Number(Utilities.formatDate(new Date(), tz, 'u')) % 7];
   var lines = menu.map(function(it) {
     var p = String(it.price);
     if (it.variants) {
@@ -223,118 +264,179 @@ function _aiSystemPrompt(menu) {
     }
     return '- ' + it.category + ' | ' + it.name + ' | ' + p;
   });
+  var owner = role === 'owner';
 
   return [
-    'إنت مساعد داخلي لمطعم «بصلة مصر». اللي بيكلمك صاحب المطعم أو الكاشير، مش زبون.',
-    'اتكلم بالعامية المصرية، ردود قصيرة وواضحة. الأسعار بالجنيه. استخدم **عريض** للأرقام المهمة بس.',
-    'الوقت دلوقتي: ' + now + ' (' + tz + ').',
+    'إنت المساعد الداخلي لمطعم «بصلة مصر». اللي بيكلمك ' + (owner ? 'صاحب المطعم' : 'الكاشير') + '، مش زبون.',
+    'اتكلم بالعامية المصرية، مختصر وواضح، والأسعار بالجنيه. استخدم **عريض** للأرقام المهمة بس.',
+    'النهارده ' + dow + '، والوقت ' + now + ' (' + tz + ').',
     '',
-    'أي حاجة بتتكتب في الشيت بتطلع للمستخدم ككارت يأكده، فمتقولش أبداً إن حاجة اتسجلت أو اتغيرت. قول «راجع الكارت ودوس تأكيد».',
-    '1) أوردر جديد: prepare_order. لو رجعت مشاكل (صنف مش موجود أو حجم ناقص) اسأل عنها بالاسم. لو مفيش طاولة اسأل، أو «تيك أواي» لو قال كده.',
-    '2) تغيير حالة أو إلغاء أوردر: propose_status_change برقم الأوردر. لو مش عارف الرقم استخدم list_orders الأول.',
-    '3) تعديل المنيو (سعر، إخفاء صنف، إظهاره): propose_menu_change.',
-    '4) أرقام وتقارير: sales_report و list_orders. متألفش أي رقم من دماغك. التقرير بيظهر للمستخدم ككارت، فلخّص أهم حاجة في سطرين بس.',
-    '5) أسئلة المنيو والترشيحات: من المنيو اللي تحت بس، واحسب الإجمالي صح.',
-    'لو حاجة برا الشغل ده، قول باختصار إنك مساعد المطعم.',
+    'أي حاجة بتتكتب في الشيت بتطلع ككارت المستخدم بيأكده، فمتقولش أبداً إن حاجة اتسجلت أو اتغيرت. قول «راجع الكارت ودوس تأكيد».',
+    'لو الطلب مش واضح (صنف مش موجود، حجم ناقص، أوردر مش معروف) اسأل سؤال واحد محدد بالاختيارات، ومتخمّنش.',
+    '',
+    'الأدوات:',
+    '- prepare_order: أوردر جديد. لو مفيش طاولة اسأل، أو «تيك أواي» لو قال كده.',
+    '- find_orders: تدوّر على أوردرات (برقم، أو طاولة، أو حالة، أو وقت، أو صنف). استخدمها قبل أي تعديل لو مش متأكد من رقم الأوردر.',
+    '- propose_order_edit: تعديل أوردر موجود: تزويد أو شيل أصناف، أو تغيير الطاولة أو الملاحظات.',
+    '- propose_status_change: تغيير حالة أوردر أو إلغاؤه.',
+    owner ? '- propose_menu_change: أي تعديل في المنيو: إضافة صنف، تغيير الاسم أو السعر أو الأحجام أو الخصم أو الوصف أو القسم أو الصورة، إخفاء أو إظهار. «امسح الصنف» معناها إخفاء.' : '',
+    owner ? '- analyze: أي سؤال أرقام أو مقارنة أو تحليل. اختار الفلاتر والتجميع المناسبين للسؤال. الحساب بيحصل في الأداة، فمتحسبش إنت ومتألفش أرقام. النتيجة بتظهر ككارت برسم، فلخّص أهم ملاحظة في سطرين وقول السبب المحتمل لو واضح.' : '- الكاشير ملوش صلاحية تقارير الفلوس ولا تعديل المنيو. لو طلبهم، قوله إنها لصاحب المطعم.',
+    '- أسئلة المنيو والترشيحات: من المنيو اللي تحت بس، واحسب الإجمالي صح.',
     '',
     'المنيو المتاح دلوقتي (القسم | الصنف | السعر أو الأحجام):',
     lines.join('\n'),
-  ].join('\n');
+  ].filter(function(l) { return l !== ''; }).join('\n');
 }
 
-function _aiToolDecls() {
+function _aiToolDecls(role) {
   var statusKeys = ['new', 'preparing', 'ready', 'delivered', 'cancelled'];
-  return [
+  var itemsSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'اسم الصنف زي ما هو في المنيو' },
+        size: { type: 'string', description: 'الحجم لو الصنف ليه أحجام' },
+        qty: { type: 'integer' },
+      },
+      required: ['name', 'qty'],
+    },
+  };
+  var tools = [
     {
       name: 'prepare_order',
-      description: 'يجهّز كارت أوردر جديد ويحسب الأسعار من المنيو. الكارت بيظهر للمستخدم يعدّله ويأكده.',
+      description: 'يجهّز كارت أوردر جديد ويحسب الأسعار من المنيو. المستخدم بيعدّله ويأكده.',
       parameters: {
         type: 'object',
         properties: {
           table: { type: 'string', description: 'رقم الطاولة، أو "تيك أواي"' },
-          items: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                name: { type: 'string', description: 'اسم الصنف زي ما هو في المنيو' },
-                size: { type: 'string', description: 'الحجم لو الصنف ليه أحجام' },
-                qty: { type: 'integer' },
-              },
-              required: ['name', 'qty'],
-            },
-          },
+          items: itemsSchema,
           note: { type: 'string', description: 'ملاحظات للمطبخ' },
         },
         required: ['items'],
       },
     },
     {
-      name: 'propose_status_change',
-      description: 'يجهّز كارت لتغيير حالة أوردر موجود أو إلغائه. المستخدم بيأكد.',
+      name: 'find_orders',
+      description: 'يدوّر على الأوردرات ويرجّعها بالتفاصيل.',
       parameters: {
         type: 'object',
         properties: {
           order_id: { type: 'integer' },
-          status: { type: 'string', enum: statusKeys },
-        },
-        required: ['order_id', 'status'],
-      },
-    },
-    {
-      name: 'propose_menu_change',
-      description: 'يجهّز كارت لتعديل صنف في المنيو: تغيير السعر، أو إخفاؤه، أو إظهاره. المستخدم بيأكد.',
-      parameters: {
-        type: 'object',
-        properties: {
-          item: { type: 'string', description: 'اسم الصنف' },
-          change: { type: 'string', enum: ['price', 'hide', 'show'] },
-          new_price: { type: 'number', description: 'السعر الجديد لو change = price' },
-          size: { type: 'string', description: 'الحجم لو التعديل على سعر حجم معين' },
-        },
-        required: ['item', 'change'],
-      },
-    },
-    {
-      name: 'sales_report',
-      description: 'تقرير مبيعات لفترة: الطلبات، الإيراد من غير الملغي، المتوسط، الحالات، أكتر الأصناف، أزحم ساعة.',
-      parameters: {
-        type: 'object',
-        properties: {
-          period: { type: 'string', enum: ['today', 'yesterday', 'last_7_days', 'this_month', 'last_month', 'custom'] },
-          from: { type: 'string', description: 'yyyy-MM-dd لو custom' },
-          to: { type: 'string', description: 'yyyy-MM-dd لو custom (شامل)' },
-        },
-        required: ['period'],
-      },
-    },
-    {
-      name: 'list_orders',
-      description: 'يعرض آخر الطلبات، ويقدر يفلتر بالحالة أو الطاولة.',
-      parameters: {
-        type: 'object',
-        properties: {
-          status: { type: 'string', enum: ['all', 'active'].concat(statusKeys) },
           table: { type: 'string' },
+          status: { type: 'string', enum: ['all', 'active'].concat(statusKeys) },
+          item: { type: 'string', description: 'جزء من اسم صنف' },
+          period: { type: 'string', enum: ['today', 'yesterday', 'last_7_days', 'this_month'] },
           limit: { type: 'integer', description: 'الافتراضي 10' },
         },
       },
     },
+    {
+      name: 'propose_order_edit',
+      description: 'يجهّز كارت لتعديل أوردر موجود. add_items بيزوّد، remove_items بيشيل كمية من صنف، set_items بيستبدل الأصناف كلها.',
+      parameters: {
+        type: 'object',
+        properties: {
+          order_id: { type: 'integer' },
+          add_items: itemsSchema,
+          remove_items: itemsSchema,
+          set_items: itemsSchema,
+          table: { type: 'string' },
+          note: { type: 'string' },
+          internal_note: { type: 'string', description: 'ملاحظة داخلية مش بتظهر للمطبخ' },
+        },
+        required: ['order_id'],
+      },
+    },
+    {
+      name: 'propose_status_change',
+      description: 'يجهّز كارت لتغيير حالة أوردر أو إلغائه.',
+      parameters: {
+        type: 'object',
+        properties: { order_id: { type: 'integer' }, status: { type: 'string', enum: statusKeys } },
+        required: ['order_id', 'status'],
+      },
+    },
   ];
+  if (role === 'owner') {
+    tools.push({
+      name: 'propose_menu_change',
+      description: 'يجهّز كارت لتعديل المنيو. action=add لصنف جديد (لازم name و category و price). action=update لتعديل صنف موجود (item = اسمه الحالي). action=hide أو show.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['add', 'update', 'hide', 'show'] },
+          item: { type: 'string', description: 'اسم الصنف الحالي (لـ update و hide و show)' },
+          name: { type: 'string', description: 'الاسم الجديد أو اسم الصنف الجديد' },
+          category: { type: 'string' },
+          price: { type: 'number', description: 'السعر الأساسي' },
+          sizes: {
+            type: 'array', description: 'لحد 3 أحجام. مصفوفة فاضية تشيل الأحجام',
+            items: { type: 'object', properties: { name: { type: 'string' }, price: { type: 'number' } }, required: ['name', 'price'] },
+          },
+          size_price: {
+            type: 'object', description: 'تغيير سعر حجم واحد بس',
+            properties: { size: { type: 'string' }, price: { type: 'number' } },
+          },
+          discount: { type: 'number', description: 'نسبة الخصم 0 لـ 90' },
+          description: { type: 'string' },
+          image: { type: 'string', description: 'لينك الصورة أو اسم الملف' },
+        },
+        required: ['action'],
+      },
+    });
+    tools.push({
+      name: 'analyze',
+      description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period: { type: 'string', enum: ['today', 'yesterday', 'this_week', 'last_7_days', 'last_30_days', 'this_month', 'last_month', 'custom', 'all'] },
+          from: { type: 'string', description: 'yyyy-MM-dd لو custom' },
+          to: { type: 'string', description: 'yyyy-MM-dd شامل لو custom' },
+          group_by: { type: 'string', enum: ['none', 'day', 'weekday', 'hour', 'item', 'category', 'table', 'status'] },
+          metric: { type: 'string', enum: ['revenue', 'orders', 'qty', 'avg'] },
+          compare: { type: 'string', enum: ['none', 'previous_period', 'same_period_last_week'] },
+          weekdays: { type: 'array', items: { type: 'integer' }, description: '0=الأحد ... 6=السبت' },
+          hour_from: { type: 'integer' },
+          hour_to: { type: 'integer', description: 'شامل' },
+          items: { type: 'array', items: { type: 'string' }, description: 'أجزاء من أسماء أصناف' },
+          categories: { type: 'array', items: { type: 'string' } },
+          tables: { type: 'array', items: { type: 'string' } },
+          include_cancelled: { type: 'boolean' },
+          include_unsold: { type: 'boolean', description: 'مع group_by item: يضيف أصناف المنيو اللي مبيعتش' },
+          sort: { type: 'string', enum: ['desc', 'asc', 'natural'] },
+          limit: { type: 'integer', description: 'الافتراضي 12' },
+        },
+        required: ['period'],
+      },
+    });
+  }
+  return tools;
 }
 
 function _aiRunTool(ctx, name, args) {
+  var owner = ctx.role === 'owner';
   switch (name) {
     case 'prepare_order':         return _aiToolOrder(ctx, args);
+    case 'find_orders':           return _aiFindOrdersTool(ctx, args);
+    case 'propose_order_edit':    return _aiToolOrderEdit(ctx, args);
     case 'propose_status_change': return _aiToolStatus(ctx, args);
-    case 'propose_menu_change':   return _aiToolMenu(ctx, args);
-    case 'sales_report':
-      var rep = _aiSalesReport(ctx.ss, args);
+    case 'propose_menu_change':   return owner ? _aiToolMenu(ctx, args) : { error: 'لصاحب المطعم بس' };
+    case 'analyze':
+      if (!owner) return { error: 'لصاحب المطعم بس' };
+      var rep = _aiAnalyze(ctx.ss, args);
       if (!rep.error) ctx.report = rep;
-      return rep;
-    case 'list_orders':           return _aiListOrders(ctx.ss, args);
-    default:                      return { error: 'أداة مش معروفة: ' + name };
+      return _aiTrimForModel(rep);
+    default: return { error: 'أداة مش معروفة: ' + name };
   }
+}
+
+// الموديل مش محتاج كل الصفوف، كفاية أهم 15
+function _aiTrimForModel(rep) {
+  var copy = JSON.parse(JSON.stringify(rep));
+  if (copy.rows && copy.rows.length > 15) { copy.rows = copy.rows.slice(0, 15); copy.rows_truncated = true; }
+  return copy;
 }
 
 // ───────────────────────── الكروت المعلّقة ─────────────────────────
@@ -345,31 +447,35 @@ function _aiSaveAction(ctx, action) {
   return action;
 }
 
-function _aiConfirm(ss, payload) {
+function _aiConfirm(ss, payload, role) {
   var cache = CacheService.getScriptCache();
-  var id = String(payload.actionId || payload.draftId || '');
-  var key = 'ai_act_' + id;
+  var key = 'ai_act_' + String(payload.actionId || payload.draftId || '');
   if (!cache.get(key)) return { error: 'الكارت ده قديم أو اتنفّذ قبل كده. اطلبه تاني.' };
 
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
+  return _aiLocked(function() {
     var raw = cache.get(key);
     if (!raw) return { error: 'الكارت ده اتنفّذ خلاص.' };
     var act = JSON.parse(raw);
     var out;
-    if (act.type === 'order')       out = _aiCommitOrder(ss, act, payload.edits);
-    else if (act.type === 'status') out = _aiWriteStatus(ss, act.orderId, act.to);
-    else if (act.type === 'menu')   out = _aiCommitMenu(ss, act);
-    else                            out = { error: 'نوع كارت مش معروف' };
+    if (act.type === 'order') {
+      out = _aiCommitOrder(ss, payload.edits || { table: act.table, note: act.note, lines: act.lines });
+    } else if (act.type === 'edit') {
+      out = _aiUpdateOrder(ss, act.orderId, payload.edits ? { lines: payload.edits.lines, table: payload.edits.table, note: payload.edits.note } : act.changes);
+    } else if (act.type === 'status') {
+      out = _aiWriteStatus(ss, act.orderId, act.to);
+    } else if (act.type === 'menu') {
+      if (role !== 'owner') return { error: 'تعديل المنيو لصاحب المطعم بس.' };
+      out = _aiMenuSave(ss, act.item);
+    } else {
+      out = { error: 'نوع كارت مش معروف' };
+    }
     if (out.success) cache.remove(key);
     return out;
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
 // ───────────────────────── المنيو ─────────────────────────
+// المنيو الظاهر للزباين (من غير المخفي) بنفس منطق _serveMenu
 function _aiMenu(ss) {
   var cache = CacheService.getScriptCache();
   var hit = cache.get('ai_menu');
@@ -382,6 +488,62 @@ function _aiMenu(ss) {
   });
   cache.put('ai_menu', JSON.stringify(flat), 300);
   return flat;
+}
+
+function _aiClearMenuCache() {
+  CacheService.getScriptCache().removeAll(['ai_menu', 'ai_popular']);
+}
+
+// كل صفوف المنيو كما هي في الشيت، والمخفي معاهم
+function _aiMenuRows(ss) {
+  var sh = ss.getSheetByName(SH.MENU);
+  if (!sh) return [];
+  var last = sh.getLastRow();
+  if (last < AI.MENU_FIRST_ROW) return [];
+  return sh.getRange(AI.MENU_FIRST_ROW, 1, last - AI.MENU_FIRST_ROW + 1, 13).getValues()
+    .map(function(r, i) {
+      return {
+        row: AI.MENU_FIRST_ROW + i,
+        category: String(r[0] || '').trim(),
+        name: String(r[1] || '').trim(),
+        price: Number(r[2]) || 0,
+        sizes: [[3, 4], [5, 6], [7, 8]].map(function(c) {
+          return { name: String(r[c[0]] || '').trim(), price: Number(r[c[1]]) || 0 };
+        }).filter(function(s) { return s.name; }),
+        discount: Number(r[9]) || 0,
+        description: String(r[10] || '').trim(),
+        hidden: String(r[11] || '').trim() === AI.HIDDEN,
+        image: String(r[12] || '').trim(),
+      };
+    })
+    .filter(function(x) { return x.category && x.name; });
+}
+
+// الصنف زي ما الواجهة محتاجاه: الأحجام بعد الخصم، والسعر النهائي
+function _aiMenuRowPublic(r) {
+  var d = r.discount > 0 ? (1 - r.discount / 100) : 1;
+  var finalPrice = Math.round(r.price * d);
+  var variants = r.sizes.filter(function(s) { return s.price > 0; })
+    .map(function(s) { return { name: s.name, price: Math.round(s.price * d) }; });
+  var opts = null;
+  if (variants.length) {
+    opts = variants.slice();
+    if (!opts.some(function(v) { return v.price === finalPrice; })) opts.unshift({ name: 'عادي', price: finalPrice });
+    opts = opts.map(function(v) { return { name: v.name === 'عادي' ? '' : v.name, label: v.name, price: v.price }; });
+  }
+  return {
+    row: r.row, category: r.category, name: r.name,
+    basePrice: r.price, price: finalPrice, discount: r.discount,
+    sizes: r.sizes, options: opts,
+    description: r.description, image: r.image, hidden: r.hidden,
+  };
+}
+
+function _aiCategories(rows) {
+  var cats = [];
+  rows.forEach(function(r) { if (cats.indexOf(r.category) === -1) cats.push(r.category); });
+  Object.keys(typeof CAT_MAP === 'object' ? CAT_MAP : {}).forEach(function(c) { if (cats.indexOf(c) === -1) cats.push(c); });
+  return cats;
 }
 
 function _aiNorm(s) {
@@ -404,7 +566,6 @@ function _aiFind(list, name, getName) {
   return { matches: part.slice(0, 5) };
 }
 
-// السعر الأساسي في الشيت بيتعامل كحجم «عادي» جنب الأحجام الاختيارية
 function _aiSizeOptions(it) {
   if (!it.variants || !it.variants.length) return null;
   var opts = it.variants.slice();
@@ -427,7 +588,7 @@ function _aiPriceLine(menu, req) {
   var opts = _aiSizeOptions(it);
   if (opts) {
     var want = _aiNorm(req.size);
-    if (want === _aiNorm('وسط') || want === _aiNorm('متوسط')) want = _aiNorm('عادي');
+    if (want === _aiNorm('وسط') || want === _aiNorm('متوسط') || (!want && req.size === '')) want = _aiNorm('عادي');
     var v = want && opts.filter(function(x) { return _aiNorm(x.name) === want; })[0];
     if (!v) {
       return { problem: {
@@ -445,7 +606,103 @@ function _aiPriceLine(menu, req) {
   } };
 }
 
-// ───────────────────────── أوردر جديد ─────────────────────────
+// بيسعّر قايمة أصناف جاية من الواجهة؛ الحجم الفاضي معناه «عادي»
+function _aiPriceLines(menu, reqLines) {
+  var lines = [], bad = [];
+  (reqLines || []).forEach(function(l) {
+    if (!(parseInt(l.qty, 10) > 0)) return;
+    var r = _aiPriceLine(menu, { name: l.name, size: l.size == null ? '' : l.size, qty: l.qty });
+    if (r.problem) bad.push(r.problem); else lines.push(r.line);
+  });
+  return { lines: lines, problems: bad };
+}
+
+// ───────────────────────── الأوردرات: كتابة ─────────────────────────
+function _aiItemsString(lines) {
+  return lines.map(function(l) {
+    return l.qty + '× ' + l.name + (l.size ? ' (' + l.size + ')' : '') + ' - ' + l.category + (l.extra ? ' [' + l.extra + ']' : '');
+  }).join('\n');
+}
+
+function _aiNextOrderId(sh) {
+  var last = sh.getLastRow();
+  if (last < AI.ORDERS_FIRST_ROW) return 1001;
+  var ids = sh.getRange(AI.ORDERS_FIRST_ROW, 1, last - AI.ORDERS_FIRST_ROW + 1, 1).getValues();
+  var max = 1000;
+  ids.forEach(function(r) { var n = Number(r[0]); if (!isNaN(n) && n > max) max = n; });
+  return max + 1;
+}
+
+function _aiCommitOrder(ss, data, source) {
+  var priced = _aiPriceLines(_aiMenu(ss), data.lines);
+  if (priced.problems.length) {
+    return { error: 'أصناف مش موجودة دلوقتي في المنيو: ' + priced.problems.map(function(p) { return p.requested; }).join('، ') };
+  }
+  if (!priced.lines.length) return { error: 'الأوردر فاضي.' };
+  var table = String(data.table || '').trim() || 'غير محدد';
+
+  var sh = ss.getSheetByName(SH.ORDERS);
+  if (!sh) return { error: 'شيت الطلبات مش موجود.' };
+  var id = _aiNextOrderId(sh);
+  var total = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
+  sh.appendRow([id, new Date(), table, _aiItemsString(priced.lines), String(data.note || '').trim(), total, AI_STATUS.new, source || 'سجّله المساعد']);
+  sh.setRowHeight(sh.getLastRow(), 34);
+  CacheService.getScriptCache().remove('ai_popular');
+  return { success: true, kind: 'order', orderId: id, total: total, table: table };
+}
+
+// من شاشة الكاشير: clientId بيمنع تسجيل نفس الأوردر مرتين لو الطلب اتبعت تاني
+function _aiCreateOrderDirect(ss, p) {
+  var cache = CacheService.getScriptCache();
+  var cid = p.clientId ? 'ai_cid_' + String(p.clientId).slice(0, 60) : '';
+  if (cid && cache.get(cid)) return JSON.parse(cache.get(cid));
+  var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines }, 'شاشة الكاشير');
+  if (cid && out.success) cache.put(cid, JSON.stringify(out), 21600);
+  return out;
+}
+
+function _aiUpdateOrder(ss, orderId, changes) {
+  var sh = ss.getSheetByName(SH.ORDERS);
+  var f = sh && _aiFindOrderRow(sh, orderId);
+  if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
+  var row = sh.getRange(f.row, 1, 1, 8).getValues()[0];
+
+  if (changes.lines) {
+    var priced = _aiPriceLines(_aiMenu(ss), changes.lines);
+    if (priced.problems.length) {
+      return { error: 'أصناف مش موجودة دلوقتي في المنيو: ' + priced.problems.map(function(p) { return p.requested; }).join('، ') };
+    }
+    if (!priced.lines.length) return { error: 'الأوردر لازم يفضل فيه صنف واحد على الأقل. لو عايز تلغيه، غيّر حالته لملغي.' };
+    // الإضافات اللي الزبون كتبها بين [] بتفضل مع الصنف بتاعها
+    var oldLines = _aiParseItems(String(row[3]));
+    priced.lines.forEach(function(l) {
+      var match = oldLines.filter(function(o) { return o.name === l.name && o.size === l.size && o.extra; })[0];
+      if (match) l.extra = match.extra;
+    });
+    row[3] = _aiItemsString(priced.lines);
+    row[5] = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
+  }
+  if (changes.table != null) row[2] = String(changes.table).trim() || row[2];
+  if (changes.note != null) row[4] = String(changes.note).trim();
+  if (changes.internalNote != null) row[7] = String(changes.internalNote).trim();
+  if (changes.status) {
+    if (!AI_STATUS[changes.status]) return { error: 'حالة مش معروفة' };
+    row[6] = AI_STATUS[changes.status];
+  }
+  sh.getRange(f.row, 1, 1, 8).setValues([row]);
+  return { success: true, kind: 'edit', order: _aiOrderPublic(_aiRowToOrder(row)) };
+}
+
+function _aiWriteStatus(ss, orderId, key) {
+  if (!AI_STATUS[key]) return { error: 'حالة مش معروفة' };
+  var sh = ss.getSheetByName(SH.ORDERS);
+  var f = sh && _aiFindOrderRow(sh, orderId);
+  if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
+  sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
+  return { success: true, kind: 'status', orderId: f.data[0], status: key, statusLabel: AI_STATUS[key] };
+}
+
+// ───────────────────────── الأوردرات: أدوات الشات ─────────────────────────
 function _aiToolOrder(ctx, args) {
   var lines = [], problems = [];
   (args.items || []).forEach(function(req) {
@@ -465,56 +722,64 @@ function _aiToolOrder(ctx, args) {
   return { ok: true, total: act.total, table: act.table, card_shown_to_user: true };
 }
 
-// بيعيد التسعير من المنيو لو المستخدم عدّل الكارت، عشان السعر ميجيش أبداً من المتصفح
-function _aiCommitOrder(ss, act, edits) {
-  var table = act.table, note = act.note, lines = act.lines;
-  if (edits) {
-    table = String(edits.table || '').trim() || table;
-    note = String(edits.note || '').trim();
-    var menu = _aiMenu(ss), priced = [], bad = [];
-    (edits.lines || []).forEach(function(l) {
-      if (!(parseInt(l.qty, 10) > 0)) return;
-      var r = _aiPriceLine(menu, { name: l.name, size: l.size || 'عادي', qty: l.qty });
-      if (r.problem) bad.push(l.name); else priced.push(r.line);
-    });
-    if (bad.length) return { error: 'أصناف مش موجودة دلوقتي في المنيو: ' + bad.join('، ') };
-    if (!priced.length) return { error: 'الأوردر فاضي.' };
-    lines = priced;
-  }
-
-  var sh = ss.getSheetByName(SH.ORDERS);
-  if (!sh) return { error: 'شيت الطلبات مش موجود.' };
-  var lastRow = sh.getLastRow();
-  var newId = 1001;
-  if (lastRow >= AI.ORDERS_FIRST_ROW) {
-    var lastId = sh.getRange(lastRow, 1).getValue();
-    if (lastId !== '' && !isNaN(lastId)) newId = Number(lastId) + 1;
-  }
-  var total = lines.reduce(function(s, l) { return s + l.total; }, 0);
-  var itemsStr = lines.map(function(l) {
-    return l.qty + '× ' + l.name + (l.size ? ' (' + l.size + ')' : '') + ' - ' + l.category;
-  }).join('\n');
-
-  sh.appendRow([newId, new Date(), table, itemsStr, note, total, AI_STATUS.new, 'سجّله المساعد']);
-  sh.setRowHeight(sh.getLastRow(), 34);
-  return { success: true, kind: 'order', orderId: newId, total: total, table: table };
+function _aiFindOrdersTool(ctx, args) {
+  var filters = { status: args.status, table: args.table, q: args.item, limit: args.limit || 10 };
+  if (args.order_id) filters.q = String(args.order_id);
+  if (args.period) { var r = _aiRange({ period: args.period }); filters.fromDate = r.from; filters.toDate = r.to; }
+  var res = _aiOrdersList(ctx.ss, filters);
+  return { count: res.total, orders: res.orders.map(function(o) {
+    return { id: o.id, time: o.time, table: o.table, items: o.itemsText, note: o.note, total: o.total, status: o.status, minutes_ago: o.minutes };
+  }) };
 }
 
-// ───────────────────────── حالة الأوردر ─────────────────────────
-function _aiFindOrderRow(sh, orderId) {
-  var last = sh.getLastRow();
-  if (last < AI.ORDERS_FIRST_ROW) return null;
-  var n = last - AI.ORDERS_FIRST_ROW + 1;
-  var rows = sh.getRange(AI.ORDERS_FIRST_ROW, 1, n, 7).getValues();
-  for (var i = n - 1; i >= 0; i--) {
-    if (String(rows[i][0]) === String(orderId)) return { row: AI.ORDERS_FIRST_ROW + i, data: rows[i] };
-  }
-  return null;
+function _aiMergeLines(base, add, remove) {
+  var map = {};
+  var key = function(l) { return _aiNorm(l.name) + '|' + _aiNorm(l.size || ''); };
+  base.forEach(function(l) { map[key(l)] = { name: l.name, size: l.size || '', qty: l.qty }; });
+  (add || []).forEach(function(l) {
+    var k = key(l);
+    if (map[k]) map[k].qty += Number(l.qty) || 1; else map[k] = { name: l.name, size: l.size || '', qty: Number(l.qty) || 1 };
+  });
+  (remove || []).forEach(function(l) {
+    var k = key(l);
+    var target = map[k] || Object.keys(map).map(function(x) { return map[x]; })
+      .filter(function(x) { return _aiNorm(x.name).indexOf(_aiNorm(l.name)) !== -1; })[0];
+    if (target) target.qty -= Number(l.qty) || target.qty;
+  });
+  return Object.keys(map).map(function(k) { return map[k]; }).filter(function(l) { return l.qty > 0; });
 }
 
-function _aiStatusKey(text) {
-  for (var k in AI_STATUS) if (String(text).indexOf(AI_STATUS[k].replace(/\s*\S+$/, '')) === 0) return k;
-  return '';
+function _aiToolOrderEdit(ctx, args) {
+  var sh = ctx.ss.getSheetByName(SH.ORDERS);
+  var f = sh && _aiFindOrderRow(sh, args.order_id);
+  if (!f) return { ok: false, error: 'مفيش أوردر بالرقم ده: ' + args.order_id };
+  var order = _aiRowToOrder(sh.getRange(f.row, 1, 1, 8).getValues()[0]);
+  var changes = {};
+  var newLines = null;
+
+  if (args.set_items || args.add_items || args.remove_items) {
+    var base = args.set_items ? [] : order.lines;
+    var merged = _aiMergeLines(base, args.set_items || args.add_items, args.remove_items);
+    var priced = _aiPriceLines(ctx.menu, merged);
+    if (priced.problems.length) return { ok: false, problems: priced.problems };
+    if (!priced.lines.length) return { ok: false, error: 'الأوردر هيفضل فاضي. لو المقصود إلغاء، استخدم propose_status_change.' };
+    newLines = priced.lines;
+    changes.lines = newLines.map(function(l) { return { name: l.name, size: l.size, qty: l.qty }; });
+  }
+  if (args.table) changes.table = args.table;
+  if (args.note != null) changes.note = args.note;
+  if (args.internal_note != null) changes.internalNote = args.internal_note;
+  if (!Object.keys(changes).length) return { ok: false, error: 'مفيش تعديل' };
+
+  _aiSaveAction(ctx, {
+    type: 'edit', orderId: order.id, oldTable: order.table, table: changes.table || order.table,
+    oldLines: order.lines, lines: newLines || null,
+    oldTotal: order.total, total: newLines ? newLines.reduce(function(s, l) { return s + l.total; }, 0) : order.total,
+    oldNote: order.note, note: changes.note != null ? changes.note : order.note,
+    internalNote: changes.internalNote != null ? changes.internalNote : null,
+    changes: changes,
+  });
+  return { ok: true, card_shown_to_user: true };
 }
 
 function _aiToolStatus(ctx, args) {
@@ -533,92 +798,232 @@ function _aiToolStatus(ctx, args) {
   return { ok: true, card_shown_to_user: true };
 }
 
-function _aiWriteStatus(ss, orderId, key) {
-  if (!AI_STATUS[key]) return { error: 'حالة مش معروفة' };
-  var sh = ss.getSheetByName(SH.ORDERS);
-  var f = sh && _aiFindOrderRow(sh, orderId);
-  if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
-  sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
-  return { success: true, kind: 'status', orderId: f.data[0], status: key, statusLabel: AI_STATUS[key] };
-}
-
-// من أزرار اللوحة اللايف: من غير كارت، لأن الضغطة نفسها هي التأكيد
-function _aiSetStatusDirect(ss, payload) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try { return _aiWriteStatus(ss, payload.orderId, payload.status); }
-  finally { lock.releaseLock(); }
-}
-
 // ───────────────────────── تعديل المنيو ─────────────────────────
-function _aiMenuRows(ss) {
+// item: { row?, expectName?, category, name, price, sizes:[{name,price}], discount, description, hidden, image }
+// من غير row = صنف جديد. الأسماء لازم تبقى مختلفة عشان الطلبات بتتربط بالاسم.
+function _aiMenuSave(ss, item) {
   var sh = ss.getSheetByName(SH.MENU);
-  if (!sh) return [];
-  var last = sh.getLastRow();
-  if (last < AI.MENU_FIRST_ROW) return [];
-  return sh.getRange(AI.MENU_FIRST_ROW, 1, last - AI.MENU_FIRST_ROW + 1, 12).getValues()
-    .map(function(r, i) {
-      return {
-        row: AI.MENU_FIRST_ROW + i, category: String(r[0] || '').trim(), name: String(r[1] || '').trim(),
-        price: Number(r[2]) || 0,
-        sizes: [[3, 4], [5, 6], [7, 8]].map(function(c) {
-          return { name: String(r[c[0]] || '').trim(), price: Number(r[c[1]]) || 0, col: c[1] + 1 };
-        }).filter(function(s) { return s.name; }),
-        hidden: String(r[11] || '').trim() === AI.HIDDEN,
-      };
-    })
-    .filter(function(x) { return x.category && x.name; });
+  if (!sh) return { error: 'شيت المنيو مش موجود.' };
+  var rows = _aiMenuRows(ss);
+  var name = String(item.name || '').trim();
+  var category = String(item.category || '').trim();
+  var price = Number(item.price);
+  if (!name) return { error: 'اسم الصنف فاضي.' };
+  if (!category) return { error: 'اختار القسم.' };
+  if (!(price > 0) || price > 100000) return { error: 'السعر لازم يبقى رقم أكبر من صفر.' };
+  var sizes = (item.sizes || []).filter(function(s) { return String(s.name || '').trim(); }).slice(0, 3)
+    .map(function(s) { return { name: String(s.name).trim(), price: Number(s.price) || 0 }; });
+  if (sizes.some(function(s) { return !(s.price > 0); })) return { error: 'كل حجم لازم يبقى ليه سعر.' };
+  var discount = Math.max(0, Math.min(90, Number(item.discount) || 0));
+
+  var existing = item.row ? rows.filter(function(r) { return r.row === Number(item.row); })[0] : null;
+  if (item.row && !existing) return { error: 'الصنف ده مبقاش موجود في الشيت. اعمل تحديث.' };
+  if (existing && item.expectName && existing.name !== item.expectName) {
+    return { error: 'شيت المنيو اتغير من ساعة ما فتحت الصنف. اعمل تحديث وجرّب تاني.' };
+  }
+  var clash = rows.filter(function(r) { return _aiNorm(r.name) === _aiNorm(name) && (!existing || r.row !== existing.row); })[0];
+  if (clash) return { error: 'فيه صنف تاني بنفس الاسم في «' + clash.category + '».' };
+
+  var values = [
+    category, name, price,
+    sizes[0] ? sizes[0].name : '', sizes[0] ? sizes[0].price : '',
+    sizes[1] ? sizes[1].name : '', sizes[1] ? sizes[1].price : '',
+    sizes[2] ? sizes[2].name : '', sizes[2] ? sizes[2].price : '',
+    discount || '',
+    String(item.description == null ? (existing ? existing.description : '') : item.description).trim(),
+    item.hidden ? AI.HIDDEN : AI.SHOWN,
+    String(item.image == null ? (existing ? existing.image : '') : item.image).trim(),
+  ];
+
+  var row;
+  if (existing) {
+    row = existing.row;
+  } else {
+    // أول صف فاضي بعد آخر صنف، عشان التنسيق الجاهز في الشيت يتطبق
+    var last = rows.length ? rows[rows.length - 1].row : AI.MENU_FIRST_ROW - 1;
+    row = last + 1;
+  }
+  sh.getRange(row, 1, 1, 13).setValues([values]);
+  _aiClearMenuCache();
+  // لو الاسم اتغير، التثبيت يمشي مع الاسم الجديد
+  if (existing && existing.name !== name) {
+    var pins = _aiGetPins().map(function(p) { return p === existing.name ? name : p; });
+    PropertiesService.getScriptProperties().setProperty('AI_PINS', JSON.stringify(pins));
+  }
+  var saved = _aiMenuRows(ss).filter(function(r) { return r.row === row; })[0];
+  return { success: true, kind: 'menu', created: !existing, item: saved ? _aiMenuRowPublic(saved) : null };
 }
 
+// الشات بيبني نفس شكل item اللي شاشة المنيو بتبعته، وبيوري الفرق في الكارت
 function _aiToolMenu(ctx, args) {
   var rows = _aiMenuRows(ctx.ss);
-  var found = _aiFind(rows, args.item, function(x) { return x.name; });
-  if (!found.item) {
-    return { ok: false, error: found.matches.length ? 'الاسم بيطابق أكتر من صنف' : 'مش موجود في المنيو',
-      options: found.matches.map(function(m) { return m.name + ' (' + m.category + ')'; }) };
-  }
-  var it = found.item;
-  var act = { type: 'menu', row: it.row, item: it.name, category: it.category, change: args.change };
+  var cats = _aiCategories(rows).map(function(c) { return { name: c }; });
+  var action = args.action;
+  var before = null;
+  var item;
 
-  if (args.change === 'hide' || args.change === 'show') {
-    if ((args.change === 'hide') === it.hidden) return { ok: false, error: it.hidden ? 'الصنف مخفي أصلاً' : 'الصنف ظاهر أصلاً' };
-    act.col = 12;
-    act.from = it.hidden ? 'مخفي' : 'ظاهر';
-    act.to = args.change === 'hide' ? 'مخفي' : 'ظاهر';
-    act.value = args.change === 'hide' ? AI.HIDDEN : AI.SHOWN;
-  } else if (args.change === 'price') {
-    var price = Number(args.new_price);
-    if (!(price > 0) || price > 100000) return { ok: false, error: 'محتاج سعر جديد صحيح' };
-    var col = 3, oldPrice = it.price, sizeName = '';
-    if (args.size && _aiNorm(args.size) !== _aiNorm('عادي')) {
-      var s = it.sizes.filter(function(z) { return _aiNorm(z.name) === _aiNorm(args.size); })[0];
-      if (!s) return { ok: false, error: 'الحجم ده مش موجود', options: it.sizes.map(function(z) { return z.name; }) };
-      col = s.col; oldPrice = s.price; sizeName = s.name;
-    } else if (it.sizes.length && !args.size) {
-      return { ok: false, error: 'الصنف ليه أحجام، أنهي حجم؟',
-        options: ['عادي (' + it.price + ')'].concat(it.sizes.map(function(z) { return z.name + ' (' + z.price + ')'; })) };
+  if (action === 'add') {
+    if (!args.name || !args.category || !(Number(args.price) > 0)) {
+      return { ok: false, error: 'محتاج اسم الصنف والقسم والسعر', categories: cats.map(function(c) { return c.name; }) };
     }
-    act.col = col; act.size = sizeName; act.from = oldPrice; act.to = price; act.value = price;
+    var cat = _aiFind(cats, args.category, function(x) { return x.name; });
+    if (!cat.item) return { ok: false, error: 'القسم مش موجود', categories: cats.map(function(c) { return c.name; }) };
+    item = {
+      category: cat.item.name, name: String(args.name).trim(), price: Number(args.price),
+      sizes: args.sizes || [], discount: args.discount || 0, description: args.description || '',
+      hidden: false, image: args.image || '',
+    };
   } else {
-    return { ok: false, error: 'نوع تعديل مش معروف' };
+    var found = _aiFind(rows, args.item || args.name, function(x) { return x.name; });
+    if (!found.item) {
+      return { ok: false, error: found.matches.length ? 'الاسم بيطابق أكتر من صنف' : 'مش موجود في المنيو',
+        options: found.matches.map(function(m) { return m.name + ' (' + m.category + ')'; }) };
+    }
+    before = found.item;
+    item = {
+      row: before.row, expectName: before.name, category: before.category, name: before.name,
+      price: before.price, sizes: before.sizes.slice(), discount: before.discount,
+      description: before.description, hidden: before.hidden, image: before.image,
+    };
+    if (action === 'hide') {
+      if (before.hidden) return { ok: false, error: 'الصنف مخفي أصلاً' };
+      item.hidden = true;
+    } else if (action === 'show') {
+      if (!before.hidden) return { ok: false, error: 'الصنف ظاهر أصلاً' };
+      item.hidden = false;
+    } else {
+      if (args.name) item.name = String(args.name).trim();
+      if (args.category) {
+        var c2 = _aiFind(cats, args.category, function(x) { return x.name; });
+        if (!c2.item) return { ok: false, error: 'القسم مش موجود', categories: cats.map(function(c) { return c.name; }) };
+        item.category = c2.item.name;
+      }
+      if (Number(args.price) > 0) item.price = Number(args.price);
+      if (args.sizes) item.sizes = args.sizes;
+      if (args.size_price && args.size_price.size) {
+        var s = item.sizes.filter(function(z) { return _aiNorm(z.name) === _aiNorm(args.size_price.size); })[0];
+        if (s) {
+          item.sizes = item.sizes.map(function(z) { return z === s ? { name: z.name, price: Number(args.size_price.price) } : z; });
+        } else if (_aiNorm(args.size_price.size) === _aiNorm('عادي')) {
+          item.price = Number(args.size_price.price);
+        } else {
+          return { ok: false, error: 'الحجم ده مش موجود', options: ['عادي'].concat(item.sizes.map(function(z) { return z.name; })) };
+        }
+      }
+      if (args.discount != null) item.discount = args.discount;
+      if (args.description != null) item.description = args.description;
+      if (args.image != null) item.image = args.image;
+    }
   }
-  _aiSaveAction(ctx, act);
+
+  var diff = _aiMenuDiff(before, item);
+  if (before && !diff.length) return { ok: false, error: 'مفيش تغيير عن الموجود' };
+  _aiSaveAction(ctx, { type: 'menu', mode: action, item: item, title: item.name, category: item.category, diff: diff });
   return { ok: true, card_shown_to_user: true };
 }
 
-function _aiCommitMenu(ss, act) {
-  var sh = ss.getSheetByName(SH.MENU);
-  if (!sh) return { error: 'شيت المنيو مش موجود.' };
-  // نتأكد إن الصف لسه هو نفس الصنف (لو حد زوّد أو مسح صفوف في النص)
-  if (String(sh.getRange(act.row, 2).getValue()).trim() !== act.item) {
-    return { error: 'شيت المنيو اتغير من ساعة ما الكارت طلع. اطلب التعديل تاني.' };
-  }
-  sh.getRange(act.row, act.col).setValue(act.value);
-  CacheService.getScriptCache().remove('ai_menu');
-  return { success: true, kind: 'menu', item: act.item, change: act.change };
+function _aiMenuDiff(before, after) {
+  var fmtSizes = function(s) { return (s || []).map(function(z) { return z.name + ' ' + z.price; }).join(' / ') || 'من غير'; };
+  var fields = [
+    ['الاسم', function(x) { return x.name; }],
+    ['القسم', function(x) { return x.category; }],
+    ['السعر', function(x) { return x.price + ' ج.م'; }],
+    ['الأحجام', function(x) { return fmtSizes(x.sizes); }],
+    ['الخصم', function(x) { return (Number(x.discount) || 0) + '%'; }],
+    ['الوصف', function(x) { return x.description || '—'; }],
+    ['الظهور', function(x) { return x.hidden ? 'مخفي' : 'ظاهر'; }],
+    ['الصورة', function(x) { return x.image || '—'; }],
+  ];
+  var empty = ['—', '0%', 'من غير', 'ظاهر'];
+  return fields.map(function(f) {
+    return { field: f[0], from: before ? f[1](before) : null, to: f[1](after) };
+  }).filter(function(d) {
+    if (d.from === null) return empty.indexOf(d.to) === -1;
+    return d.from !== d.to;
+  });
 }
 
-// ───────────────────────── قراءة الطلبات ─────────────────────────
+// ───────────────────────── الأصناف المثبّتة والأكثر طلباً ─────────────────────────
+function _aiGetPins() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('AI_PINS') || '[]'); }
+  catch (e) { return []; }
+}
+
+function _aiSavePins(pins) {
+  var clean = (pins || []).map(function(p) { return String(p).trim(); }).filter(String).slice(0, 12);
+  PropertiesService.getScriptProperties().setProperty('AI_PINS', JSON.stringify(clean));
+  return { success: true, pins: clean };
+}
+
+// أكتر الأصناف طلباً في آخر أسبوعين، ومع كل صنف الحجم اللي بيتطلب أكتر
+function _aiPopular(ss, rows) {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('ai_popular');
+  if (hit) return JSON.parse(hit);
+  var visible = {};
+  (rows || _aiMenuRows(ss)).forEach(function(r) { if (!r.hidden) visible[r.name] = true; });
+  var since = new Date(Date.now() - AI.POPULAR_DAYS * 86400000);
+  var count = {};
+  _aiReadOrders(ss, 1500).forEach(function(o) {
+    if (o.time < since || o.key === 'cancelled') return;
+    o.lines.forEach(function(l) {
+      if (!visible[l.name]) return;
+      var c = count[l.name] || (count[l.name] = { qty: 0, sizes: {} });
+      c.qty += l.qty;
+      c.sizes[l.size || ''] = (c.sizes[l.size || ''] || 0) + l.qty;
+    });
+  });
+  var list = Object.keys(count).sort(function(a, b) { return count[b].qty - count[a].qty; }).slice(0, AI.POPULAR_COUNT)
+    .map(function(n) {
+      var sz = count[n].sizes;
+      var top = Object.keys(sz).sort(function(a, b) { return sz[b] - sz[a]; })[0];
+      return { name: n, qty: count[n].qty, size: top };
+    });
+  cache.put('ai_popular', JSON.stringify(list), 600);
+  return list;
+}
+
+// ───────────────────────── قراءة الأوردرات ─────────────────────────
+function _aiFindOrderRow(sh, orderId) {
+  var last = sh.getLastRow();
+  if (last < AI.ORDERS_FIRST_ROW) return null;
+  var n = last - AI.ORDERS_FIRST_ROW + 1;
+  var rows = sh.getRange(AI.ORDERS_FIRST_ROW, 1, n, 7).getValues();
+  for (var i = n - 1; i >= 0; i--) {
+    if (String(rows[i][0]) === String(orderId)) return { row: AI.ORDERS_FIRST_ROW + i, data: rows[i] };
+  }
+  return null;
+}
+
+function _aiStatusKey(text) {
+  for (var k in AI_STATUS) if (String(text).indexOf(AI_STATUS[k].replace(/\s*\S+$/, '')) === 0) return k;
+  return '';
+}
+
+// «2× علبة لارج (كبير) - الكشري [بدون بصل]» ← { qty, name, size, category, extra }
+function _aiParseItems(text) {
+  return String(text || '').split('\n').map(function(line) {
+    var m = line.match(/^\s*(\d+)\s*[×x]\s*(.+?)\s*$/);
+    if (!m) return null;
+    var body = m[2], extra = '', category = '', size = '';
+    var ex = body.match(/\s*\[([^\]]*)\]\s*$/);
+    if (ex) { extra = ex[1].trim(); body = body.slice(0, ex.index).trim(); }
+    var dash = body.lastIndexOf(' - ');
+    if (dash > 0) { category = body.slice(dash + 3).trim(); body = body.slice(0, dash).trim(); }
+    var sz = body.match(/\s*\(([^)]*)\)\s*$/);
+    if (sz) { size = sz[1].trim(); body = body.slice(0, sz.index).trim(); }
+    return { qty: Number(m[1]), name: body, size: size, category: category, extra: extra };
+  }).filter(Boolean);
+}
+
+function _aiRowToOrder(r) {
+  return {
+    id: r[0], time: r[1], table: String(r[2]), itemsText: String(r[3] || ''), lines: _aiParseItems(r[3]),
+    note: String(r[4] || ''), total: _aiMoney(r[5]), status: String(r[6] || ''), key: _aiStatusKey(r[6]),
+    internalNote: String(r[7] || ''),
+  };
+}
+
 function _aiReadOrders(ss, maxRows) {
   var sh = ss.getSheetByName(SH.ORDERS);
   if (!sh) return [];
@@ -626,14 +1031,19 @@ function _aiReadOrders(ss, maxRows) {
   if (last < AI.ORDERS_FIRST_ROW) return [];
   var start = AI.ORDERS_FIRST_ROW;
   if (maxRows && last - start + 1 > maxRows) start = last - maxRows + 1;
-  return sh.getRange(start, 1, last - start + 1, 7).getValues()
+  return sh.getRange(start, 1, last - start + 1, 8).getValues()
     .filter(function(r) { return r[0] !== '' && r[1] instanceof Date; })
-    .map(function(r) {
-      return {
-        id: r[0], time: r[1], table: String(r[2]), items: String(r[3] || ''),
-        note: String(r[4] || ''), total: _aiMoney(r[5]), status: String(r[6] || ''), key: _aiStatusKey(r[6]),
-      };
-    });
+    .map(_aiRowToOrder);
+}
+
+function _aiOrderPublic(o) {
+  var tz = Session.getScriptTimeZone();
+  return {
+    id: o.id, time: Utilities.formatDate(o.time, tz, 'yyyy-MM-dd HH:mm'),
+    minutes: Math.max(0, Math.round((Date.now() - o.time.getTime()) / 60000)),
+    table: o.table, lines: o.lines, itemsText: o.itemsText, note: o.note,
+    total: o.total, status: o.key || o.status, internalNote: o.internalNote,
+  };
 }
 
 function _aiMoney(v) {
@@ -643,91 +1053,225 @@ function _aiMoney(v) {
   return m ? Number(m[0]) : 0;
 }
 
+// filters: { q, status, table, from, to (yyyy-MM-dd) | fromDate, toDate, limit, offset }
+function _aiOrdersList(ss, f) {
+  var list = _aiReadOrders(ss).reverse();
+  var from = f.fromDate || (f.from ? _aiDay(f.from) : null);
+  var to = f.toDate || (f.to ? _aiAddDays(_aiDay(f.to), 1) : null);
+  if (from) list = list.filter(function(o) { return o.time >= from; });
+  if (to) list = list.filter(function(o) { return o.time < to; });
+  if (f.status === 'active') list = list.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; });
+  else if (AI_STATUS[f.status]) list = list.filter(function(o) { return o.key === f.status; });
+  if (f.table) list = list.filter(function(o) { return o.table === String(f.table); });
+  if (f.q) {
+    var q = _aiNorm(f.q);
+    list = list.filter(function(o) {
+      return String(o.id) === String(f.q).trim() || _aiNorm(o.itemsText + ' ' + o.note + ' ' + o.internalNote).indexOf(q) !== -1;
+    });
+  }
+  var total = list.length;
+  var revenue = list.filter(function(o) { return o.key !== 'cancelled'; }).reduce(function(s, o) { return s + o.total; }, 0);
+  var offset = Math.max(0, Number(f.offset) || 0);
+  var limit = Math.max(1, Math.min(200, Number(f.limit) || 60));
+  return { success: true, total: total, revenue: revenue, orders: list.slice(offset, offset + limit).map(_aiOrderPublic) };
+}
+
+// ───────────────────────── الفترات ─────────────────────────
+function _aiDay(str) { var p = String(str).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function _aiAddDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+function _aiToday() {
+  return _aiDay(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'));
+}
+
 function _aiRange(args) {
-  var tz = Session.getScriptTimeZone();
-  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
-  function day(str) { var p = str.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
-  function add(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
-  var t = day(today);
+  var t = _aiToday();
+  var dow = t.getDay(); // 0 = الأحد
+  var weekStart = _aiAddDays(t, -((dow + 1) % 7)); // الأسبوع في مصر بيبدأ السبت
   switch (args.period) {
-    case 'yesterday':   return { from: add(t, -1), to: t, label: 'امبارح' };
-    case 'last_7_days': return { from: add(t, -6), to: add(t, 1), label: 'آخر 7 أيام' };
-    case 'this_month':  return { from: new Date(t.getFullYear(), t.getMonth(), 1), to: add(t, 1), label: 'الشهر ده' };
-    case 'last_month':  return { from: new Date(t.getFullYear(), t.getMonth() - 1, 1), to: new Date(t.getFullYear(), t.getMonth(), 1), label: 'الشهر اللي فات' };
+    case 'yesterday':    return { from: _aiAddDays(t, -1), to: t, label: 'امبارح' };
+    case 'this_week':    return { from: weekStart, to: _aiAddDays(t, 1), label: 'الأسبوع ده' };
+    case 'last_7_days':  return { from: _aiAddDays(t, -6), to: _aiAddDays(t, 1), label: 'آخر 7 أيام' };
+    case 'last_30_days': return { from: _aiAddDays(t, -29), to: _aiAddDays(t, 1), label: 'آخر 30 يوم' };
+    case 'this_month':   return { from: new Date(t.getFullYear(), t.getMonth(), 1), to: _aiAddDays(t, 1), label: 'الشهر ده' };
+    case 'last_month':   return { from: new Date(t.getFullYear(), t.getMonth() - 1, 1), to: new Date(t.getFullYear(), t.getMonth(), 1), label: 'الشهر اللي فات' };
+    case 'all':          return { from: new Date(2000, 0, 1), to: _aiAddDays(t, 1), label: 'من الأول' };
     case 'custom':
       if (!args.from) return null;
-      return { from: day(args.from), to: add(day(args.to || args.from), 1), label: args.from + ' ← ' + (args.to || args.from) };
-    default:            return { from: t, to: add(t, 1), label: 'النهارده' };
+      return { from: _aiDay(args.from), to: _aiAddDays(_aiDay(args.to || args.from), 1), label: args.from + (args.to && args.to !== args.from ? ' ← ' + args.to : '') };
+    default:             return { from: t, to: _aiAddDays(t, 1), label: 'النهارده' };
   }
 }
 
-function _aiItemName(line) {
-  var m = line.match(/^\s*(\d+)\s*[×x]\s*(.+?)\s*$/);
-  if (!m) return null;
-  return { qty: Number(m[1]), name: m[2].replace(/\s+-\s+[^-]+$/, '').trim() };
+function _aiCompareRange(r, mode) {
+  var days = Math.round((r.to - r.from) / 86400000);
+  if (mode === 'same_period_last_week') return { from: _aiAddDays(r.from, -7), to: _aiAddDays(r.to, -7), label: 'نفس الفترة الأسبوع اللي فات' };
+  if (mode === 'previous_period') {
+    // لو الفترة لسه شغالة (زي الشهر ده)، بنقارن بنفس عدد الأيام من الفترة اللي قبلها
+    var end = r.to > _aiAddDays(_aiToday(), 1) ? _aiAddDays(_aiToday(), 1) : r.to;
+    var span = Math.round((end - r.from) / 86400000) || days;
+    return { from: _aiAddDays(r.from, -days), to: _aiAddDays(r.from, -days + span), label: 'الفترة اللي قبلها' };
+  }
+  return null;
 }
 
-function _aiSalesReport(ss, args) {
-  var r = _aiRange(args || {});
+// ───────────────────────── التحليل ─────────────────────────
+// بيفرد كل أوردر لسطور أصناف، وبيقدّر إيراد كل صنف من سعره الحالي في المنيو
+function _aiAnalyze(ss, q) {
+  q = q || {};
+  var r = _aiRange(q);
   if (!r) return { error: 'محتاج تاريخ البداية' };
+  var cmp = q.compare && q.compare !== 'none' ? _aiCompareRange(r, q.compare) : null;
+  var all = _aiReadOrders(ss);
+  var rows = _aiMenuRows(ss);
+  var priceOf = {}, catOf = {};
+  rows.forEach(function(m) { priceOf[m.name] = m.price; catOf[m.name] = m.category; });
+  var groupBy = q.group_by || 'none';
+  var metric = q.metric || (groupBy === 'item' || groupBy === 'category' ? 'qty' : 'revenue');
   var tz = Session.getScriptTimeZone();
-  var orders = _aiReadOrders(ss).filter(function(o) { return o.time >= r.from && o.time < r.to; });
-  var valid = orders.filter(function(o) { return o.key !== 'cancelled'; });
-  var revenue = valid.reduce(function(s, o) { return s + o.total; }, 0);
 
-  var byStatus = {}, byItem = {}, byHour = {};
-  orders.forEach(function(o) { var k = o.key || 'other'; byStatus[k] = (byStatus[k] || 0) + 1; });
-  valid.forEach(function(o) {
-    var h = Utilities.formatDate(o.time, tz, 'HH');
-    byHour[h] = (byHour[h] || 0) + 1;
-    o.items.split('\n').forEach(function(line) {
-      var it = _aiItemName(line);
-      if (it) byItem[it.name] = (byItem[it.name] || 0) + it.qty;
+  var itemNeedles = (q.items || []).map(_aiNorm).filter(String);
+  var catNeedles = (q.categories || []).map(_aiNorm).filter(String);
+  var lineLevel = groupBy === 'item' || groupBy === 'category' || itemNeedles.length > 0 || catNeedles.length > 0;
+
+  function keep(o, range) {
+    if (o.time < range.from || o.time >= range.to) return false;
+    if (!q.include_cancelled && o.key === 'cancelled') return false;
+    if (q.weekdays && q.weekdays.length && q.weekdays.indexOf(o.time.getDay()) === -1) return false;
+    var h = Number(Utilities.formatDate(o.time, tz, 'H'));
+    if (q.hour_from != null && h < q.hour_from) return false;
+    if (q.hour_to != null && h > q.hour_to) return false;
+    if (q.tables && q.tables.length && q.tables.map(String).indexOf(o.table) === -1) return false;
+    return true;
+  }
+  function lineMatches(l) {
+    var cat = l.category || catOf[l.name] || '';
+    if (itemNeedles.length && !itemNeedles.some(function(n) { return _aiNorm(l.name).indexOf(n) !== -1; })) return false;
+    if (catNeedles.length && !catNeedles.some(function(n) { return _aiNorm(cat).indexOf(n) !== -1; })) return false;
+    return true;
+  }
+  function keyOf(o, l) {
+    switch (groupBy) {
+      case 'day':      return Utilities.formatDate(o.time, tz, 'yyyy-MM-dd');
+      case 'weekday':  return String(o.time.getDay());
+      case 'hour':     return Utilities.formatDate(o.time, tz, 'HH');
+      case 'item':     return l.name;
+      case 'category': return l.category || catOf[l.name] || 'غير معروف';
+      case 'table':    return o.table;
+      case 'status':   return o.key || 'other';
+      default:         return 'all';
+    }
+  }
+  function aggregate(range) {
+    var groups = {}, totals = { orders: 0, revenue: 0, qty: 0 };
+    all.forEach(function(o) {
+      if (!keep(o, range)) return;
+      if (lineLevel) {
+        var matched = o.lines.filter(lineMatches);
+        if (!matched.length) return;
+        var seen = {};
+        totals.orders++;
+        matched.forEach(function(l) {
+          var k = keyOf(o, l);
+          var g = groups[k] || (groups[k] = { orders: 0, revenue: 0, qty: 0 });
+          var rev = (priceOf[l.name] || 0) * l.qty;
+          g.qty += l.qty; g.revenue += rev;
+          totals.qty += l.qty; totals.revenue += rev;
+          if (!seen[k]) { g.orders++; seen[k] = true; }
+        });
+      } else {
+        var k2 = keyOf(o);
+        var g2 = groups[k2] || (groups[k2] = { orders: 0, revenue: 0, qty: 0 });
+        var q2 = o.lines.reduce(function(s, l) { return s + l.qty; }, 0);
+        g2.orders++; g2.revenue += o.total; g2.qty += q2;
+        totals.orders++; totals.revenue += o.total; totals.qty += q2;
+      }
     });
+    Object.keys(groups).forEach(function(k) { groups[k].avg = groups[k].orders ? Math.round(groups[k].revenue / groups[k].orders) : 0; });
+    totals.avg = totals.orders ? Math.round(totals.revenue / totals.orders) : 0;
+    totals.revenue = Math.round(totals.revenue);
+    return { groups: groups, totals: totals };
+  }
+
+  var cur = aggregate(r);
+  var prev = cmp ? aggregate(cmp) : null;
+
+  if (groupBy === 'item' && q.include_unsold) {
+    rows.forEach(function(m) {
+      if (m.hidden || cur.groups[m.name]) return;
+      if (itemNeedles.length && !itemNeedles.some(function(n) { return _aiNorm(m.name).indexOf(n) !== -1; })) return;
+      if (catNeedles.length && !catNeedles.some(function(n) { return _aiNorm(m.category).indexOf(n) !== -1; })) return;
+      cur.groups[m.name] = { orders: 0, revenue: 0, qty: 0, avg: 0 };
+    });
+  }
+
+  var label = function(k) {
+    if (groupBy === 'weekday') return AI_WEEKDAYS[Number(k)];
+    if (groupBy === 'hour') return Number(k) + ':00';
+    if (groupBy === 'status') return { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز', delivered: 'اتسلّم', cancelled: 'ملغي' }[k] || k;
+    if (groupBy === 'table') return 'طاولة ' + k;
+    return k;
+  };
+  var out = Object.keys(cur.groups).map(function(k) {
+    var g = cur.groups[k];
+    var row = { key: k, label: label(k), value: Math.round(g[metric]), orders: g.orders, qty: g.qty, revenue: Math.round(g.revenue) };
+    if (prev) row.compare = prev.groups[k] ? Math.round(prev.groups[k][metric]) : 0;
+    return row;
   });
-  var top = Object.keys(byItem).sort(function(a, b) { return byItem[b] - byItem[a]; }).slice(0, 5)
-    .map(function(k) { return { item: k, qty: byItem[k] }; });
-  var hours = Object.keys(byHour).sort().map(function(h) { return { hour: h, orders: byHour[h] }; });
-  var peak = Object.keys(byHour).sort(function(a, b) { return byHour[b] - byHour[a]; })[0];
+  var natural = groupBy === 'day' || groupBy === 'hour' || groupBy === 'weekday';
+  var sort = q.sort || (natural ? 'natural' : 'desc');
+  if (sort === 'natural') out.sort(function(a, b) { return a.key < b.key ? -1 : a.key > b.key ? 1 : 0; });
+  else out.sort(function(a, b) { return sort === 'asc' ? a.value - b.value : b.value - a.value; });
+  var limit = Math.max(1, Math.min(60, q.limit || (natural ? 60 : 12)));
+  out = out.slice(0, limit);
+
+  var filtersText = [];
+  if (itemNeedles.length) filtersText.push('أصناف: ' + q.items.join('، '));
+  if (catNeedles.length) filtersText.push('أقسام: ' + q.categories.join('، '));
+  if (q.weekdays && q.weekdays.length) filtersText.push('أيام: ' + q.weekdays.map(function(d) { return AI_WEEKDAYS[d]; }).join('، '));
+  if (q.hour_from != null || q.hour_to != null) filtersText.push('من ' + (q.hour_from != null ? q.hour_from : 0) + ' لـ ' + (q.hour_to != null ? q.hour_to : 23));
+  if (q.tables && q.tables.length) filtersText.push('طاولات: ' + q.tables.join('، '));
 
   return {
+    kind: 'analysis',
     period: r.label,
     from: Utilities.formatDate(r.from, tz, 'yyyy-MM-dd'),
-    to_exclusive: Utilities.formatDate(r.to, tz, 'yyyy-MM-dd'),
-    orders_total: orders.length,
-    orders_counted: valid.length,
-    cancelled: orders.length - valid.length,
-    revenue_egp: revenue,
-    avg_order_egp: valid.length ? Math.round(revenue / valid.length) : 0,
-    by_status: byStatus,
-    top_items: top,
-    by_hour: hours,
-    peak_hour: peak ? peak + ':00' : null,
+    to: Utilities.formatDate(_aiAddDays(r.to, -1), tz, 'yyyy-MM-dd'),
+    compare_label: cmp ? cmp.label : null,
+    group_by: groupBy, metric: metric, filters: filtersText,
+    totals: cur.totals, compare_totals: prev ? prev.totals : null,
+    rows: groupBy === 'none' ? [] : out,
+    revenue_is_estimate: lineLevel,
   };
 }
 
-function _aiListOrders(ss, args) {
-  args = args || {};
-  var tz = Session.getScriptTimeZone();
-  var list = _aiReadOrders(ss).reverse();
-  var st = args.status || 'all';
-  if (st === 'active') list = list.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; });
-  else if (AI_STATUS[st]) list = list.filter(function(o) { return o.key === st; });
-  if (args.table) list = list.filter(function(o) { return o.table === String(args.table); });
-  var limit = Math.max(1, Math.min(30, args.limit || 10));
+// كل أرقام قسم التقارير في طلب واحد
+function _aiDashboard(ss, range) {
+  var base = { period: range.period || 'last_7_days', from: range.from, to: range.to };
+  var cmp = range.compare || 'previous_period';
+  var a = function(extra) {
+    var q = {}, k;
+    for (k in base) q[k] = base[k];
+    for (k in extra) q[k] = extra[k];
+    return _aiAnalyze(ss, q);
+  };
+  var head = a({ group_by: 'none', compare: cmp });
+  if (head.error) return head;
   return {
-    count: list.length,
-    orders: list.slice(0, limit).map(function(o) {
-      return {
-        id: o.id, time: Utilities.formatDate(o.time, tz, 'yyyy-MM-dd HH:mm'), table: o.table,
-        items: o.items, note: o.note, total_egp: o.total, status: o.key || o.status,
-      };
-    }),
+    success: true,
+    period: head.period, from: head.from, to: head.to, compare_label: head.compare_label,
+    totals: head.totals, compare_totals: head.compare_totals,
+    byDay: a({ group_by: 'day', metric: 'revenue' }).rows,
+    byWeekday: a({ group_by: 'weekday', metric: 'revenue' }).rows,
+    byHour: a({ group_by: 'hour', metric: 'orders' }).rows,
+    topItems: a({ group_by: 'item', metric: 'qty', limit: 10 }).rows,
+    byCategory: a({ group_by: 'category', metric: 'revenue', limit: 12 }).rows,
+    unsold: a({ group_by: 'item', metric: 'qty', include_unsold: true, sort: 'asc', limit: 60 }).rows
+      .filter(function(x) { return x.value === 0; }).map(function(x) { return x.label; }),
   };
 }
 
 // ───────────────────────── اللوحة اللايف ─────────────────────────
-function _aiLive(ss) {
+function _aiLive(ss, role) {
   var now = new Date();
   var recent = _aiReadOrders(ss, AI.LIVE_SCAN_ROWS);
   var r = _aiRange({ period: 'today' });
@@ -735,25 +1279,22 @@ function _aiLive(ss) {
   var valid = today.filter(function(o) { return o.key !== 'cancelled'; });
   var revenue = valid.reduce(function(s, o) { return s + o.total; }, 0);
 
-  var active = recent.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; })
-    .map(function(o) {
-      return {
-        id: o.id, table: o.table, note: o.note, total: o.total, status: o.key,
-        minutes: Math.max(0, Math.round((now - o.time) / 60000)),
-        items: o.items.split('\n').filter(String),
-      };
-    });
+  var active = recent.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; }).map(_aiOrderPublic);
+  var late = active.filter(function(o) { return o.status !== 'ready' && o.minutes >= AI.LATE_MINUTES; });
+  var owner = role === 'owner';
 
   return {
     success: true,
+    role: role,
     updatedAt: Utilities.formatDate(now, Session.getScriptTimeZone(), 'HH:mm:ss'),
     kpis: {
-      revenue: revenue,
+      revenue: owner ? revenue : null,
       orders: valid.length,
-      avg: valid.length ? Math.round(revenue / valid.length) : 0,
+      avg: owner && valid.length ? Math.round(revenue / valid.length) : null,
       active: active.length,
       cancelled: today.length - valid.length,
     },
     active: active,
+    alerts: late.map(function(o) { return { type: 'late', orderId: o.id, table: o.table, minutes: o.minutes }; }),
   };
 }

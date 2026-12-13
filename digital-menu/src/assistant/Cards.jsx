@@ -1,5 +1,7 @@
-import { ArrowLeft, Check, Eye, EyeOff, Loader2, Minus, Plus, ReceiptText, Tag, Trash2, X } from 'lucide-react';
-import { STATUS, money } from './lib';
+import { ArrowLeft, Check, Loader2, Minus, Pencil, Plus, ReceiptText, Sparkles, Trash2, UtensilsCrossed, X } from 'lucide-react';
+import { itemLabel, money, num, tableLabel } from './lib';
+import { BarList, ColumnChart } from './Charts';
+import { Delta, StatusChip } from './ui';
 
 function CardActions({ state, confirmLabel, onConfirm, onCancel, disabled, danger }) {
   if (state === 'sending') return <div className="ax-card__status"><Loader2 size={16} className="ax-spin" /> بيتنفّذ…</div>;
@@ -41,10 +43,7 @@ export function OrderTicket({ action, onEdit, onConfirm, onCancel }) {
         <span className="ax-ticket__title"><ReceiptText size={16} /> أوردر جديد</span>
         <label className="ax-ticket__table">
           طاولة
-          <input
-            value={edit.table} disabled={!pending}
-            onChange={(e) => onEdit({ ...edit, table: e.target.value })}
-          />
+          <input value={edit.table} disabled={!pending} onChange={(e) => onEdit({ ...edit, table: e.target.value })} />
         </label>
       </div>
 
@@ -52,7 +51,7 @@ export function OrderTicket({ action, onEdit, onConfirm, onCancel }) {
         {edit.lines.map((l, i) => (
           <li key={i} className={l.qty === 0 ? 'is-removed' : ''}>
             {pending ? (
-              <div className="ax-qty">
+              <div className="ax-qty ax-qty--paper">
                 <button onClick={() => setLine(i, { qty: l.qty + 1 })} aria-label="زوّد"><Plus size={14} /></button>
                 <b>{l.qty}</b>
                 <button onClick={() => setLine(i, { qty: Math.max(0, l.qty - 1) })} aria-label="قلّل"><Minus size={14} /></button>
@@ -93,9 +92,48 @@ export function OrderTicket({ action, onEdit, onConfirm, onCancel }) {
   );
 }
 
-function StatusChip({ status, label }) {
-  const s = STATUS[status];
-  return <span className={`ax-chip ax-chip--${s?.tone || 'muted'}`}>{s?.label || label}</span>;
+// ── تعديل أوردر موجود: بيوري اللي اتزاد واللي اتشال
+function linesDiff(oldLines, newLines) {
+  const key = (l) => `${l.name}|${l.size || ''}`;
+  const map = {};
+  oldLines.forEach((l) => { map[key(l)] = { ...l, from: l.qty, to: 0 }; });
+  newLines.forEach((l) => {
+    const k = key(l);
+    map[k] = map[k] ? { ...map[k], to: l.qty } : { ...l, from: 0, to: l.qty };
+  });
+  return Object.values(map);
+}
+
+export function EditCard({ action, onConfirm, onCancel }) {
+  const rows = action.lines ? linesDiff(action.oldLines || [], action.lines) : [];
+  return (
+    <div className={`ax-card ax-card--${action.state}`}>
+      <div className="ax-card__eyebrow"><Pencil size={14} /> تعديل أوردر</div>
+      <div className="ax-card__title">أوردر #{action.orderId} <span>· {tableLabel(action.oldTable)}</span></div>
+      {rows.length > 0 && (
+        <ul className="ax-diff">
+          {rows.map((r) => {
+            const tone = r.from === 0 ? 'add' : r.to === 0 ? 'rm' : r.from !== r.to ? 'chg' : 'same';
+            return (
+              <li key={`${r.name}|${r.size}`} className={`is-${tone}`}>
+                <span className="ax-diff__mark">{tone === 'add' ? '+' : tone === 'rm' ? '−' : tone === 'chg' ? '±' : ''}</span>
+                <span className="ax-diff__name">{itemLabel(r)}</span>
+                <span className="ax-diff__qty">{tone === 'chg' ? <>{r.from} <ArrowLeft size={12} /> {r.to}</> : tone === 'rm' ? <s>{r.from}</s> : r.to}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="ax-kv">
+        {action.table !== action.oldTable && <div><span>الطاولة</span><b>{tableLabel(action.oldTable)} <ArrowLeft size={12} /> {tableLabel(action.table)}</b></div>}
+        {action.note !== action.oldNote && <div><span>ملاحظة المطبخ</span><b>{action.note || '—'}</b></div>}
+        {action.internalNote != null && <div><span>ملاحظة داخلية</span><b>{action.internalNote || '—'}</b></div>}
+        {action.total !== action.oldTotal && <div><span>الإجمالي</span><b><s>{money(action.oldTotal)}</s> <ArrowLeft size={12} /> {money(action.total)}</b></div>}
+      </div>
+      <CardActions state={action.state} confirmLabel="احفظ التعديل" onConfirm={() => onConfirm()} onCancel={onCancel} />
+      {action.state === 'done' && <div className="ax-card__done"><Check size={16} /> الأوردر اتعدّل</div>}
+    </div>
+  );
 }
 
 export function StatusCard({ action, onConfirm, onCancel }) {
@@ -103,8 +141,8 @@ export function StatusCard({ action, onConfirm, onCancel }) {
   return (
     <div className={`ax-card ax-card--${action.state}`}>
       <div className="ax-card__eyebrow">{cancel ? 'إلغاء أوردر' : 'تغيير حالة'}</div>
-      <div className="ax-card__title">أوردر #{action.orderId} <span>· طاولة {action.table}</span></div>
-      <div className="ax-card__sub">{action.items.split('\n').join(' · ')}</div>
+      <div className="ax-card__title">أوردر #{action.orderId} <span>· {tableLabel(action.table)}</span></div>
+      <div className="ax-card__sub">{String(action.items || '').split('\n').map((s) => s.replace(/\s+-\s+[^[\]]+?(?=\s*(\[|$))/, '')).join(' · ')}</div>
       <div className="ax-flow">
         <StatusChip status={action.from} label={action.fromLabel} />
         <ArrowLeft size={16} />
@@ -119,65 +157,68 @@ export function StatusCard({ action, onConfirm, onCancel }) {
   );
 }
 
+const MENU_MODE = { add: 'صنف جديد', update: 'تعديل صنف', hide: 'إخفاء صنف', show: 'إظهار صنف' };
+
 export function MenuCard({ action, onConfirm, onCancel }) {
-  const icon = action.change === 'price' ? <Tag size={16} /> : action.change === 'hide' ? <EyeOff size={16} /> : <Eye size={16} />;
-  const what = action.change === 'price' ? `سعر ${action.size ? `الحجم ${action.size}` : ''}` : 'الظهور في المنيو';
-  const fmt = (v) => (action.change === 'price' ? money(v) : v);
   return (
     <div className={`ax-card ax-card--${action.state}`}>
-      <div className="ax-card__eyebrow">{icon} تعديل المنيو</div>
-      <div className="ax-card__title">{action.item} <span>· {action.category}</span></div>
-      <div className="ax-card__sub">{what}</div>
-      <div className="ax-flow ax-flow--values">
-        <s>{fmt(action.from)}</s>
-        <ArrowLeft size={16} />
-        <b>{fmt(action.to)}</b>
+      <div className="ax-card__eyebrow"><UtensilsCrossed size={14} /> {MENU_MODE[action.mode] || 'تعديل المنيو'}</div>
+      <div className="ax-card__title">{action.title} <span>· {action.category}</span></div>
+      <div className="ax-kv">
+        {(action.diff || []).map((d) => (
+          <div key={d.field}>
+            <span>{d.field}</span>
+            <b>{d.from != null && <><s>{d.from}</s> <ArrowLeft size={12} /> </>}{d.to}</b>
+          </div>
+        ))}
       </div>
-      <CardActions state={action.state} confirmLabel="نفّذ التعديل" onConfirm={() => onConfirm()} onCancel={onCancel} />
+      <CardActions
+        state={action.state} danger={action.mode === 'hide'}
+        confirmLabel={action.mode === 'add' ? 'ضيف للمنيو' : action.mode === 'hide' ? 'اخفيه' : 'نفّذ التعديل'}
+        onConfirm={() => onConfirm()} onCancel={onCancel}
+      />
       {action.state === 'done' && <div className="ax-card__done"><Check size={16} /> اتعدّل في الشيت والمنيو</div>}
     </div>
   );
 }
 
-export function ReportCard({ report }) {
-  const maxItem = Math.max(1, ...report.top_items.map((t) => t.qty));
-  const maxHour = Math.max(1, ...report.by_hour.map((h) => h.orders));
+const METRIC = { revenue: 'الإيراد', orders: 'عدد الطلبات', qty: 'الكمية', avg: 'متوسط الطلب' };
+const isMoney = (m) => m === 'revenue' || m === 'avg';
+const dayLabel = (r) => (r.key.length === 10 ? `${r.key.slice(8)}/${r.key.slice(5, 7)}` : r.label);
+
+export function AnalysisCard({ report, onAsk }) {
+  const t = report.totals;
+  const c = report.compare_totals;
+  const fmt = isMoney(report.metric) ? money : num;
+  const timeLike = ['day', 'hour', 'weekday'].includes(report.group_by);
   return (
     <div className="ax-report">
       <div className="ax-report__head">
-        <span>تقرير {report.period}</span>
-        {report.cancelled > 0 && <span className="ax-report__muted">{report.cancelled} ملغي مش محسوب</span>}
+        <span><Sparkles size={15} /> {report.period}</span>
+        <small>{report.from === report.to ? report.from : `${report.from} ← ${report.to}`}</small>
       </div>
+      {(report.filters?.length > 0 || report.compare_label) && (
+        <div className="ax-report__tags">
+          {report.filters.map((f) => <span key={f}>{f}</span>)}
+          {report.compare_label && <span className="is-cmp">مقارنة بـ {report.compare_label}</span>}
+        </div>
+      )}
       <div className="ax-report__kpis">
-        <div><small>الإيراد</small><b>{money(report.revenue_egp)}</b></div>
-        <div><small>الطلبات</small><b>{report.orders_counted}</b></div>
-        <div><small>متوسط الطلب</small><b>{money(report.avg_order_egp)}</b></div>
+        <div><small>الإيراد</small><b>{money(t.revenue)}</b>{c && <Delta cur={t.revenue} prev={c.revenue} />}</div>
+        <div><small>الطلبات</small><b>{num(t.orders)}</b>{c && <Delta cur={t.orders} prev={c.orders} />}</div>
+        <div><small>{report.revenue_is_estimate ? 'الكمية' : 'المتوسط'}</small><b>{report.revenue_is_estimate ? num(t.qty) : money(t.avg)}</b>{c && <Delta cur={report.revenue_is_estimate ? t.qty : t.avg} prev={report.revenue_is_estimate ? c.qty : c.avg} />}</div>
       </div>
-      {report.top_items.length > 0 && (
+      {report.rows?.length > 0 && (
         <div className="ax-report__block">
-          <small>أكتر الأصناف</small>
-          {report.top_items.map((t) => (
-            <div key={t.item} className="ax-bar">
-              <span className="ax-bar__label">{t.item}</span>
-              <span className="ax-bar__track"><i style={{ width: `${(t.qty / maxItem) * 100}%` }} /></span>
-              <span className="ax-bar__val">{t.qty}</span>
-            </div>
-          ))}
+          <small>{METRIC[report.metric]} حسب {({ day: 'اليوم', weekday: 'يوم الأسبوع', hour: 'الساعة', item: 'الصنف', category: 'القسم', table: 'الطاولة', status: 'الحالة' })[report.group_by]}</small>
+          {timeLike
+            ? <ColumnChart rows={report.rows} fmt={fmt} labelFmt={report.group_by === 'day' ? dayLabel : (r) => r.label} height={130} compareLabel={report.compare_label} />
+            : <BarList rows={report.rows} fmt={fmt} compareLabel={report.compare_label} />}
         </div>
       )}
-      {report.by_hour.length > 1 && (
-        <div className="ax-report__block">
-          <small>الطلبات حسب الساعة{report.peak_hour && ` · الذروة ${report.peak_hour}`}</small>
-          <div className="ax-hours">
-            {report.by_hour.map((h) => (
-              <div key={h.hour} className="ax-hours__col" title={`${h.hour}:00 · ${h.orders} طلب`}>
-                <i style={{ height: `${(h.orders / maxHour) * 100}%` }} />
-                <span>{Number(h.hour)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {report.revenue_is_estimate && <p className="ax-report__foot">إيراد الأصناف تقديري بأسعار المنيو الحالية.</p>}
+      {onAsk && <button className="ax-link" onClick={onAsk}>افتح التقارير الكاملة</button>}
     </div>
   );
 }
+

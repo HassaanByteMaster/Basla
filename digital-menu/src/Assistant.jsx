@@ -1,34 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowUp, LayoutList, Loader2, Lock, LogOut, MessageSquarePlus, Mic, Moon, Sun, Volume2, VolumeX, X,
+  AlarmClock, BarChart3, Bell, BellOff, ClipboardList, LayoutDashboard, Loader2, Lock, LogOut, Moon,
+  ShoppingCart, Sparkles, Sun, UtensilsCrossed,
 } from 'lucide-react';
 import { BRAND_CONFIG } from './config';
 import {
-  CHAT_KEY, PIN_KEY, THEME_KEY, VOICE_KEY, callApi, local, speak, stopSpeaking, store, uid,
+  ALERTS_KEY, PIN_KEY, SECTION_KEY, THEME_KEY, callApi, local, notify, playChime, store, tableLabel, unlockAudio,
 } from './assistant/lib';
-import { useLive, useRecorder } from './assistant/hooks';
-import { MenuCard, OrderTicket, ReportCard, StatusCard } from './assistant/Cards';
-import LivePanel from './assistant/LivePanel';
+import { useBoot, useLive, useRequest, useToast } from './assistant/hooks';
+import LiveBoard from './assistant/LiveBoard';
+import Cashier from './assistant/Cashier';
+import Orders, { OrderEditor } from './assistant/Orders';
+import MenuManager from './assistant/MenuManager';
+import Reports from './assistant/Reports';
+import Chat from './assistant/Chat';
 import './Assistant.css';
 
-const SUGGESTIONS = [
-  'بعنا كام النهارده؟',
-  'سجّل: طاولة 3، 2 علبة لارج وطاجن فراخ',
-  'إيه أكتر صنف اتباع الأسبوع ده؟',
-  'خلّي أوردر طاولة 4 جاهز',
-  'اقترح أكل لـ 4 أفراد بـ 250 جنيه',
-  'اخفي المهلبية من المنيو',
+const SECTIONS = [
+  { key: 'live', label: 'اللايف', title: 'الطلبات الشغالة', icon: LayoutDashboard, role: 'cashier' },
+  { key: 'pos', label: 'الكاشير', title: 'أوردر جديد', icon: ShoppingCart, role: 'cashier' },
+  { key: 'orders', label: 'الطلبات', title: 'كل الطلبات', icon: ClipboardList, role: 'cashier' },
+  { key: 'menu', label: 'المنيو', title: 'إدارة المنيو', icon: UtensilsCrossed, role: 'owner' },
+  { key: 'reports', label: 'التقارير', title: 'التقارير والأرقام', icon: BarChart3, role: 'owner' },
 ];
 
-// تنسيق بسيط: سطور جديدة و **عريض**
-function RichText({ text }) {
-  return text.split('\n').map((line, i) => (
-    <p key={i}>
-      {line.split(/(\*\*[^*]+\*\*)/g).map((part, j) =>
-        part.startsWith('**') && part.endsWith('**') ? <strong key={j}>{part.slice(2, -2)}</strong> : part
-      )}
-    </p>
-  ));
+function useMedia(query) {
+  const [match, setMatch] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setMatch(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, [query]);
+  return match;
 }
 
 function Login({ onDone, theme }) {
@@ -39,13 +43,14 @@ function Login({ onDone, theme }) {
   const submit = async (e) => {
     e.preventDefault();
     if (!pin || busy) return;
+    unlockAudio();
     setBusy(true); setErr('');
     try {
       const r = await callApi({ action: 'assistantLogin', pin });
-      if (r.success) { store.set(PIN_KEY, pin); onDone(pin); }
+      if (r.success) { store.set(PIN_KEY, pin); onDone(pin, r); }
       else setErr(r.error || 'الباسورد غلط.');
-    } catch {
-      setErr('مش قادر أوصل للسيرفر. اتأكد من النت.');
+    } catch (e2) {
+      setErr(e2?.message?.startsWith('رد غريب') ? e2.message : 'مش قادر أوصل للسيرفر. اتأكد من النت.');
     } finally { setBusy(false); }
   };
 
@@ -53,273 +58,237 @@ function Login({ onDone, theme }) {
     <div className="ax-root ax-login" data-theme={theme}>
       <form className="ax-login__card" onSubmit={submit}>
         <img src={BRAND_CONFIG.logo} alt={BRAND_CONFIG.name} className="ax-login__logo" />
-        <h1>مساعد {BRAND_CONFIG.name}</h1>
-        <p>الطلبات والمبيعات والمنيو، بالكلام</p>
+        <h1>لوحة {BRAND_CONFIG.name}</h1>
+        <p>الكاشير والطلبات والمنيو والتقارير، ومعاهم مساعد بيفهم كلامك</p>
         <label className="ax-login__field">
           <Lock size={18} />
-          <input
-            type="password" inputMode="numeric" autoFocus placeholder="الباسورد"
-            value={pin} onChange={(e) => setPin(e.target.value)}
-          />
+          <input type="password" inputMode="numeric" autoFocus placeholder="الباسورد" value={pin} onChange={(e) => setPin(e.target.value)} />
         </label>
         {err && <div className="ax-login__err">{err}</div>}
-        <button className="ax-btn ax-btn--primary ax-btn--block" disabled={busy || !pin}>
+        <button className="ax-btn ax-btn--primary ax-btn--block ax-btn--xl" disabled={busy || !pin}>
           {busy ? <Loader2 size={18} className="ax-spin" /> : 'دخول'}
         </button>
+        <small className="ax-login__foot">باسورد صاحب المطعم بيفتح كل حاجة، وباسورد الكاشير بيفتح الكاشير والطلبات بس.</small>
       </form>
     </div>
   );
 }
 
-function loadChat() {
-  try { return JSON.parse(store.get(CHAT_KEY)) || []; } catch { return []; }
-}
+function Shell({ pin, initialBoot, theme, setTheme, logout }) {
+  const { boot, setBoot, refresh: refreshBoot, menuByName } = useBoot(pin, initialBoot, logout);
+  const role = boot?.role;
+  const owner = role === 'owner';
+  const sections = SECTIONS.filter((s) => s.role === 'cashier' || owner);
+  const [section, setSectionRaw] = useState(() => local.get(SECTION_KEY) || '');
+  const current = sections.find((s) => s.key === section) || sections.find((s) => s.key === (owner ? 'live' : 'pos'));
+  const setSection = (k) => { setSectionRaw(k); local.set(SECTION_KEY, k); };
 
-export default function Assistant() {
-  const [theme, setTheme] = useState(() => local.get(THEME_KEY) || BRAND_CONFIG.defaultTheme || 'dark');
-  const [pin, setPin] = useState(() => store.get(PIN_KEY));
-  const [messages, setMessages] = useState(loadChat);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [voiceOn, setVoiceOn] = useState(() => store.get(VOICE_KEY) === '1');
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [toast, setToast] = useState('');
-  const endRef = useRef(null);
-  const inputRef = useRef(null);
+  const docked = useMedia('(min-width: 1360px)');
+  const [chatOpen, setChatOpen] = useState(false);
+  const [seed, setSeed] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [ordersVersion, setOrdersVersion] = useState(0);
+  const [alertsOn, setAlertsOn] = useState(() => local.get(ALERTS_KEY) !== '0');
+  const [toast, showToast] = useToast();
+  const request = useRequest(pin, logout);
 
-  const logout = useCallback(() => { store.del(PIN_KEY); setPin(null); }, []);
-  const live = useLive(pin, logout);
+  const onNewOrders = useCallback((list) => {
+    if (alertsOn) {
+      playChime();
+      notify(list.length > 1 ? `${list.length} أوردرات جديدة` : `أوردر جديد #${list[0].id}`, list.map((o) => `${tableLabel(o.table)} · ${o.total} ج.م`).join('\n'));
+    }
+    showToast(list.length > 1 ? `${list.length} أوردرات جديدة وصلت` : `أوردر جديد #${list[0].id} · ${tableLabel(list[0].table)}`, 'new', 4500);
+  }, [alertsOn, showToast]);
 
-  useEffect(() => { store.set(CHAT_KEY, JSON.stringify(messages.slice(-40))); }, [messages]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [messages.length, busy]);
-  useEffect(() => { local.set(THEME_KEY, theme); }, [theme]);
+  const live = useLive(pin, logout, onNewOrders);
+  const lateCount = live.data?.alerts?.length || 0;
+  const newCount = (live.data?.active || []).filter((o) => o.status === 'new').length;
+
+  // عدد الأوردرات الجديدة في عنوان التاب، عشان يبان حتى لو التاب في الخلفية
   useEffect(() => {
-    if (!toast) return undefined;
-    const t = setTimeout(() => setToast(''), 2600);
-    return () => clearTimeout(t);
-  }, [toast]);
+    document.title = `${newCount ? `(${newCount}) ` : ''}لوحة ${BRAND_CONFIG.name}`;
+  }, [newCount]);
 
-  // «/» يروح على خانة الكتابة
+  // الصوت محتاج أول ضغطة من المستخدم عشان المتصفح يسمح بيه
+  useEffect(() => {
+    const once = () => unlockAudio();
+    window.addEventListener('pointerdown', once, { once: true });
+    return () => window.removeEventListener('pointerdown', once);
+  }, []);
+
+  // المنيو والأكثر طلباً بيتحدثوا كل 10 دقايق
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === 'visible') refreshBoot(); }, 600000);
+    return () => clearInterval(t);
+  }, [refreshBoot]);
+
+  // Ctrl+K للمساعد، و Alt+رقم للأقسام
   useEffect(() => {
     const onKey = (e) => {
-      const tag = document.activeElement?.tagName;
-      if (e.key === '/' && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'SELECT') {
-        e.preventDefault();
-        inputRef.current?.focus();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setChatOpen((o) => !o); }
+      if (e.altKey && /^[1-5]$/.test(e.key)) {
+        const s = sections[Number(e.key) - 1];
+        if (s) { e.preventDefault(); setSection(s.key); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  });
 
-  const patchMsg = (id, fn) => setMessages((ms) => ms.map((m) => (m.id === id ? fn(m) : m)));
-  const patchAction = (msgId, actId, changes) => patchMsg(msgId, (m) => ({
-    ...m, actions: m.actions.map((a) => (a.id === actId ? { ...a, ...changes } : a)),
-  }));
-  const say = (text) => setMessages((ms) => [...ms, { id: uid(), role: 'assistant', text, error: true }]);
-
-  const toggleVoice = () => {
-    const next = !voiceOn;
-    setVoiceOn(next);
-    store.set(VOICE_KEY, next ? '1' : '0');
-    if (!next) stopSpeaking();
-  };
-
-  // بيبعت رسالة نصية أو صوتية، والصوتية بتتحول لنص على السيرفر
-  const ask = async ({ message = '', audio = null }) => {
-    if (busy) return;
-    const history = messages.filter((m) => m.text).map((m) => ({ role: m.role, text: m.text }));
-    const userId = uid();
-    setMessages((ms) => [...ms, { id: userId, role: 'user', text: message, voice: !!audio, pending: !!audio }]);
-    setBusy(true);
-    try {
-      const r = await callApi({ action: 'assistantChat', pin, message, audio, history });
-      if (r.code === 'AUTH') { logout(); return; }
-      if (audio) {
-        if (r.transcript) patchMsg(userId, (m) => ({ ...m, text: r.transcript, pending: false }));
-        else setMessages((ms) => ms.filter((m) => m.id !== userId));
-      }
-      setMessages((ms) => [...ms, {
-        id: uid(), role: 'assistant', text: r.reply || r.error || 'حصلت مشكلة.', error: !r.success,
-        actions: (r.actions || []).map((a) => ({ ...a, state: 'pending' })),
-        report: r.report || null,
-      }]);
-      if (voiceOn && r.success) speak(r.reply);
-    } catch {
-      if (audio) setMessages((ms) => ms.filter((m) => m.id !== userId));
-      say('مش قادر أوصل للسيرفر. جرّب تاني.');
-    } finally { setBusy(false); }
-  };
-
-  const send = (text) => {
-    const msg = (text ?? input).trim();
-    if (!msg || busy) return;
-    setInput('');
-    ask({ message: msg });
-  };
-
-  const confirm = async (msgId, action, edits) => {
-    patchAction(msgId, action.id, { state: 'sending' });
-    try {
-      const r = await callApi({ action: 'assistantConfirm', pin, actionId: action.id, edits });
-      if (r.code === 'AUTH') { logout(); return; }
-      if (r.success) {
-        patchAction(msgId, action.id, { state: 'done', result: r });
-        setToast(r.kind === 'order' ? `أوردر ${r.orderId} وصل المطبخ` : r.kind === 'menu' ? 'المنيو اتعدّل' : 'الحالة اتغيرت');
-        live.refresh();
-      } else {
-        patchAction(msgId, action.id, { state: 'pending' });
-        say(r.error || 'محصلش التنفيذ.');
-      }
-    } catch {
-      patchAction(msgId, action.id, { state: 'pending' });
-      say('مش قادر أوصل للسيرفر. جرّب تاني.');
+  const toggleAlerts = () => {
+    const next = !alertsOn;
+    setAlertsOn(next);
+    local.set(ALERTS_KEY, next ? '1' : '0');
+    if (next) {
+      unlockAudio();
+      playChime();
+      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
     }
   };
+
+  const changed = () => { live.refresh(); setOrdersVersion((v) => v + 1); };
 
   const setStatus = async (orderId, status) => {
-    live.patchOrder(orderId, status);
-    try {
-      const r = await callApi({ action: 'assistantSetStatus', pin, orderId, status });
-      if (r.code === 'AUTH') { logout(); return; }
-      if (!r.success) setToast(r.error || 'محصلش التغيير');
-    } catch {
-      setToast('النت فاصل، الحالة متغيرتش');
-    }
-    live.refresh();
+    live.patchOrder(orderId, { status });
+    const r = await request({ action: 'assistantSetStatus', orderId, status });
+    if (!r.success) showToast(r.error || 'محصلش التغيير', 'err');
+    changed();
   };
 
-  const recorder = useRecorder((audio) => ask({ audio }), say);
-  const startRecording = () => { stopSpeaking(); recorder.start(); };
-
-  if (!pin) return <Login onDone={setPin} theme={theme} />;
-
-  const renderAction = (m, a) => {
-    const onCancel = () => patchAction(m.id, a.id, { state: 'cancelled' });
-    if (a.type === 'order') {
-      return (
-        <OrderTicket
-          key={a.id} action={a} onCancel={onCancel}
-          onEdit={(edit) => patchAction(m.id, a.id, { edit })}
-          onConfirm={(edits) => confirm(m.id, a, edits)}
-        />
-      );
-    }
-    if (a.type === 'status') return <StatusCard key={a.id} action={a} onCancel={onCancel} onConfirm={() => confirm(m.id, a)} />;
-    if (a.type === 'menu') return <MenuCard key={a.id} action={a} onCancel={onCancel} onConfirm={() => confirm(m.id, a)} />;
-    return null;
+  const onCreated = (r) => {
+    live.markSeen(r.orderId);
+    showToast(`أوردر ${r.orderId} اتبعت للمطبخ · ${tableLabel(r.table)}`);
+    changed();
   };
 
-  const activeCount = live.data?.kpis?.active;
+  const togglePin = async (name) => {
+    const pins = boot?.pins || [];
+    const next = pins.includes(name) ? pins.filter((p) => p !== name) : [...pins, name];
+    if (next.length > 12) { showToast('أقصى حاجة 12 صنف مثبّت', 'err'); return; }
+    setBoot((b) => ({ ...b, pins: next }));
+    const r = await request({ action: 'assistantPins', pins: next });
+    if (r.success) setBoot((b) => ({ ...b, pins: r.pins }));
+    else { setBoot((b) => ({ ...b, pins })); showToast(r.error || 'محصلش التثبيت', 'err'); }
+  };
+
+  const onItemSaved = (item, before) => {
+    if (!item) { refreshBoot(); return; }
+    setBoot((b) => {
+      const exists = b.menu.some((m) => m.row === item.row);
+      return {
+        ...b,
+        menu: exists ? b.menu.map((m) => (m.row === item.row ? item : m)) : [...b.menu, item],
+        pins: before?.name && before.name !== item.name ? b.pins.map((p) => (p === before.name ? item.name : p)) : b.pins,
+      };
+    });
+    refreshBoot();
+  };
+
+  const ask = (text) => { setChatOpen(true); setSeed({ text, id: Date.now() }); };
+  const chatContext = editing ? `أوردر #${editing.id} مفتوح للتعديل` : current ? `قسم ${current.label}` : '';
+
+  if (!boot) {
+    return <div className="ax-root ax-splash" data-theme={theme}><img src={BRAND_CONFIG.logo} alt="" /><Loader2 size={22} className="ax-spin" /></div>;
+  }
+
+  const Section = current.key;
+  const connection = live.error ? 'off' : live.data ? 'on' : 'wait';
 
   return (
-    <div className="ax-root ax-app" data-theme={theme}>
-      <header className="ax-head">
-        <img src={BRAND_CONFIG.logo} alt="" className="ax-head__logo" />
-        <div className="ax-head__title">
-          <b>مساعد {BRAND_CONFIG.name}</b>
-          <span title={live.error || ''}>
-            <i className={`ax-dot${live.error ? ' is-off' : live.data ? '' : ' is-wait'}`} />
-            {live.error ? 'مش متوصل' : live.data ? 'متوصل بشيت الطلبات' : 'بيتصل…'}
-          </span>
-        </div>
-        <div className="ax-head__tools">
-          <button className="ax-icon ax-head__panel" onClick={() => setPanelOpen(true)} aria-label="الطلبات الشغالة">
-            <LayoutList size={18} />{activeCount > 0 && <i className="ax-badge">{activeCount}</i>}
-          </button>
-          <button className={`ax-icon${voiceOn ? ' is-on' : ''}`} onClick={toggleVoice} title={voiceOn ? 'اقفل قراءة الردود' : 'اقرا الردود بصوت'}>
-            {voiceOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
-          </button>
-          <button className="ax-icon" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الغامق'}>
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-          </button>
-          <button className="ax-icon" onClick={() => setMessages([])} title="محادثة جديدة"><MessageSquarePlus size={18} /></button>
-          <button className="ax-icon" onClick={logout} title="خروج"><LogOut size={18} /></button>
-        </div>
-      </header>
+    <div className={`ax-root ax-shell${chatOpen && docked ? ' has-dock' : ''}${current.key === 'pos' ? ' is-pos' : ''}`} data-theme={theme}>
+      <nav className="ax-rail" aria-label="الأقسام">
+        <img src={BRAND_CONFIG.logo} alt={BRAND_CONFIG.name} className="ax-rail__logo" />
+        {sections.map((s, i) => {
+          const Icon = s.icon;
+          return (
+            <button key={s.key} className={`ax-rail__btn${current.key === s.key ? ' on' : ''}`} onClick={() => setSection(s.key)} title={`${s.label} (Alt+${i + 1})`}>
+              <Icon size={21} />
+              <span>{s.label}</span>
+              {s.key === 'live' && newCount > 0 && <i className="ax-badge">{newCount}</i>}
+            </button>
+          );
+        })}
+        <button className={`ax-rail__btn ax-rail__ai${chatOpen ? ' on' : ''}`} onClick={() => setChatOpen(!chatOpen)} title="المساعد (Ctrl+K)">
+          <Sparkles size={21} /><span>المساعد</span>
+        </button>
+      </nav>
 
-      <div className="ax-body">
-        <section className="ax-chat">
-          <main className="ax-feed">
-            {messages.length === 0 && (
-              <div className="ax-empty">
-                <span className="ax-empty__kicker">أهلاً بيك</span>
-                <h2>قول أو اكتب اللي محتاجه،<br />والباقي عليّا.</h2>
-                <div className="ax-empty__grid">
-                  <div><b>سجّل أوردر</b><span>«طاولة 5، 2 لارج وطاجن فراخ»</span></div>
-                  <div><b>تابع الطلبات</b><span>«خلّي 1214 جاهز» أو «ألغي أوردر طاولة 2»</span></div>
-                  <div><b>اسأل عن الأرقام</b><span>«بعنا كام النهارده؟»</span></div>
-                  <div><b>عدّل المنيو</b><span>«اللارج بقى بـ 22»</span></div>
-                </div>
-              </div>
-            )}
-
-            {messages.map((m) => (
-              <div key={m.id} className={`ax-msg ax-msg--${m.role}${m.error ? ' ax-msg--error' : ''}`}>
-                {m.pending && <div className="ax-bubble ax-bubble--voice"><Mic size={16} /> بسمع التسجيل…</div>}
-                {m.text && (
-                  <div className="ax-bubble">
-                    {m.voice && <Mic size={14} className="ax-bubble__mic" />}
-                    <RichText text={m.text} />
-                  </div>
-                )}
-                {m.report && <ReportCard report={m.report} />}
-                {m.actions?.map((a) => renderAction(m, a))}
-              </div>
-            ))}
-
-            {busy && (
-              <div className="ax-msg ax-msg--assistant">
-                <div className="ax-bubble ax-typing"><span /><span /><span /></div>
-              </div>
-            )}
-            <div ref={endRef} />
-          </main>
-
-          <div className="ax-compose">
-            {!recorder.recording && (
-              <div className="ax-chips">
-                {SUGGESTIONS.map((s) => <button key={s} onClick={() => send(s)} disabled={busy}>{s}</button>)}
-              </div>
-            )}
-
-            {recorder.recording ? (
-              <div className="ax-input ax-rec">
-                <button type="button" className="ax-round ax-round--quiet" onClick={() => recorder.stop(false)} aria-label="إلغاء التسجيل"><X size={20} /></button>
-                <div className="ax-rec__bar">
-                  <span className="ax-rec__dot" />
-                  <span>بيسجّل…</span>
-                  <span className="ax-rec__wave"><i /><i /><i /><i /><i /><i /><i /></span>
-                  <span className="ax-rec__time">{`${Math.floor(recorder.seconds / 60)}:${String(recorder.seconds % 60).padStart(2, '0')}`}</span>
-                </div>
-                <button type="button" className="ax-round" onClick={() => recorder.stop(true)} aria-label="ابعت التسجيل"><ArrowUp size={20} /></button>
-              </div>
-            ) : (
-              <form className="ax-input" onSubmit={(e) => { e.preventDefault(); send(); }}>
-                <textarea
-                  ref={inputRef} rows={1} value={input} placeholder="اكتب أو اتكلم… (اضغط / للكتابة)"
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-                />
-                {input.trim() || busy ? (
-                  <button className="ax-round" disabled={busy || !input.trim()} aria-label="إرسال">
-                    {busy ? <Loader2 size={20} className="ax-spin" /> : <ArrowUp size={20} />}
-                  </button>
-                ) : (
-                  <button type="button" className="ax-round ax-round--mic" onClick={startRecording} aria-label="سجّل بصوتك">
-                    <Mic size={21} />
-                  </button>
-                )}
-              </form>
-            )}
+      <div className="ax-main">
+        <header className="ax-top">
+          <div className="ax-top__title">
+            <h1>{current.title}</h1>
+            <span className={`ax-conn is-${connection}`} title={live.error || ''}>
+              <i />{connection === 'off' ? 'مش متوصل' : connection === 'on' ? 'متوصل بالشيت' : 'بيتصل…'}
+              <em>· {owner ? 'صاحب المطعم' : 'الكاشير'}</em>
+            </span>
           </div>
-        </section>
+          {lateCount > 0 && (
+            <button className="ax-late" onClick={() => setSection('live')}>
+              <AlarmClock size={16} /> <b>{lateCount}</b><span>{lateCount === 1 ? 'أوردر متأخر' : 'أوردرات متأخرة'}</span>
+            </button>
+          )}
+          <div className="ax-top__tools">
+            <button className={`ax-icon${alertsOn ? ' is-on' : ''}`} onClick={toggleAlerts} title={alertsOn ? 'اقفل رنة الأوردرات' : 'شغّل رنة وإشعار الأوردرات الجديدة'}>
+              {alertsOn ? <Bell size={18} /> : <BellOff size={18} />}
+            </button>
+            <button className="ax-icon" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الغامق'}>
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            <button className="ax-icon" onClick={logout} title="خروج"><LogOut size={18} /></button>
+          </div>
+        </header>
 
-        <LivePanel live={live} onStatus={setStatus} open={panelOpen} onClose={() => setPanelOpen(false)} />
-        {panelOpen && <div className="ax-scrim" onClick={() => setPanelOpen(false)} />}
+        <main className="ax-content">
+          {!boot.role && (
+            <div className="ax-banner ax-banner--err ax-banner--page">
+              ملف assistant.gs في Apps Script لسه النسخة القديمة. انسخ الملف الجديد مكانه، وبعدين Deploy ← Manage deployments ← New version.
+            </div>
+          )}
+          {Section === 'live' && <LiveBoard live={live} role={role} onStatus={setStatus} onEdit={setEditing} />}
+          {Section === 'pos' && <Cashier boot={boot} request={request} onCreated={onCreated} onTogglePin={owner ? togglePin : undefined} />}
+          {Section === 'orders' && <Orders request={request} onEdit={setEditing} version={ordersVersion} />}
+          {Section === 'menu' && owner && <MenuManager boot={boot} request={request} onItemSaved={onItemSaved} onTogglePin={togglePin} toast={showToast} />}
+          {Section === 'reports' && owner && <Reports request={request} onAsk={ask} />}
+        </main>
       </div>
 
-      {toast && <div className="ax-toast" role="status">{toast}</div>}
+      {!chatOpen && (
+        <button className="ax-fab" onClick={() => setChatOpen(true)} title="المساعد (Ctrl+K)">
+          <Sparkles size={20} /> <span>المساعد</span>
+        </button>
+      )}
+
+      <Chat
+        pin={pin} role={role} open={chatOpen} docked={docked} onClose={() => setChatOpen(false)}
+        context={chatContext} seed={seed} onAuthFail={logout} toast={showToast}
+        onDone={(r) => { changed(); if (r.kind === 'menu') onItemSaved(r.item); }}
+        onOpenReports={owner ? () => { setSection('reports'); if (!docked) setChatOpen(false); } : undefined}
+      />
+      {chatOpen && !docked && <div className="ax-chat-scrim" onClick={() => setChatOpen(false)} />}
+
+      {editing && (
+        <OrderEditor
+          key={editing.id} order={editing} boot={boot} menuByName={menuByName} request={request}
+          onTogglePin={owner ? togglePin : undefined}
+          onClose={() => setEditing(null)}
+          onSaved={(o) => { setEditing(null); showToast(`أوردر ${o.id} اتعدّل`); changed(); }}
+        />
+      )}
+
+      {toast && <div key={toast.id} className={`ax-toast ax-toast--${toast.tone}`} role="status">{toast.text}</div>}
     </div>
   );
+}
+
+export default function Assistant() {
+  const [theme, setThemeRaw] = useState(() => local.get(THEME_KEY) || BRAND_CONFIG.defaultTheme || 'dark');
+  const [auth, setAuth] = useState(() => {
+    const pin = store.get(PIN_KEY);
+    return pin ? { pin, boot: null } : null;
+  });
+  const setTheme = (t) => { setThemeRaw(t); local.set(THEME_KEY, t); };
+  const logout = useCallback(() => { store.del(PIN_KEY); setAuth(null); }, []);
+
+  if (!auth) return <Login theme={theme} onDone={(pin, boot) => setAuth({ pin, boot })} />;
+  return <Shell key={auth.pin} pin={auth.pin} initialBoot={auth.boot} theme={theme} setTheme={setTheme} logout={logout} />;
 }

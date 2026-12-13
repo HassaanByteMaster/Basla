@@ -1,0 +1,187 @@
+import { useMemo, useState } from 'react';
+import { Eye, EyeOff, Loader2, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
+import { money, norm } from './lib';
+import { Drawer, Empty, Seg, Thumb } from './ui';
+
+const blank = (category) => ({ category: category || '', name: '', price: '', sizes: [], discount: 0, description: '', image: '', hidden: false });
+
+function MenuForm({ item, categories, request, onClose, onSaved }) {
+  const isNew = !item.row;
+  const [f, setF] = useState(() => ({
+    ...item,
+    price: item.basePrice ?? item.price ?? '',
+    sizes: (item.sizes || []).map((s) => ({ ...s })),
+  }));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  const setSize = (i, k, v) => setF({ ...f, sizes: f.sizes.map((s, j) => (j === i ? { ...s, [k]: v } : s)) });
+
+  const d = Math.max(0, Math.min(90, Number(f.discount) || 0));
+  const after = (p) => Math.round((Number(p) || 0) * (1 - d / 100));
+
+  const save = async () => {
+    setSaving(true); setErr('');
+    const r = await request({
+      action: 'assistantMenuSave',
+      item: {
+        row: item.row, expectName: item.row ? item.name : undefined,
+        category: f.category, name: f.name.trim(), price: Number(f.price),
+        sizes: f.sizes.filter((s) => String(s.name).trim()).map((s) => ({ name: s.name.trim(), price: Number(s.price) })),
+        discount: d, description: f.description, image: f.image.trim(), hidden: !!f.hidden,
+      },
+    });
+    setSaving(false);
+    if (r.success) onSaved(r.item, item);
+    else setErr(r.error || 'محصلش الحفظ.');
+  };
+
+  return (
+    <Drawer
+      open onClose={onClose} title={isNew ? 'صنف جديد' : item.name} sub={isNew ? 'هيظهر في المنيو أول ما تحفظ' : item.category}
+      footer={(
+        <>
+          {err && <div className="ax-banner ax-banner--err">{err}</div>}
+          <div className="ax-editor__btns">
+            <button className="ax-btn ax-btn--primary" onClick={save} disabled={saving || !f.name.trim() || !(Number(f.price) > 0) || !f.category}>
+              {saving && <Loader2 size={18} className="ax-spin" />} {isNew ? 'ضيف للمنيو' : 'احفظ'}
+            </button>
+            <button className="ax-btn ax-btn--quiet" onClick={onClose}>إلغاء</button>
+          </div>
+        </>
+      )}
+    >
+      <div className="ax-form">
+        <label className="ax-form__f"><span>اسم الصنف</span><input value={f.name} onChange={set('name')} autoFocus={isNew} /></label>
+        <label className="ax-form__f">
+          <span>القسم</span>
+          <select value={f.category} onChange={set('category')}>
+            <option value="" disabled>اختار القسم</option>
+            {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <div className="ax-form__row">
+          <label className="ax-form__f"><span>السعر الأساسي</span><input inputMode="decimal" value={f.price} onChange={set('price')} /></label>
+          <label className="ax-form__f"><span>خصم %</span><input inputMode="numeric" value={f.discount || ''} placeholder="0" onChange={set('discount')} /></label>
+        </div>
+        {d > 0 && Number(f.price) > 0 && <div className="ax-form__hint">السعر بعد الخصم: <b>{money(after(f.price))}</b></div>}
+
+        <div className="ax-label">
+          الأحجام <small>(لحد 3، اختياري)</small>
+          {f.sizes.length < 3 && <button className="ax-link" onClick={() => setF({ ...f, sizes: [...f.sizes, { name: '', price: '' }] })}><Plus size={14} /> حجم</button>}
+        </div>
+        {f.sizes.map((s, i) => (
+          <div key={i} className="ax-form__size">
+            <input placeholder="الاسم (صغير، كبير…)" value={s.name} onChange={(e) => setSize(i, 'name', e.target.value)} />
+            <input placeholder="السعر" inputMode="decimal" value={s.price} onChange={(e) => setSize(i, 'price', e.target.value)} />
+            <button className="ax-icon ax-icon--sm" onClick={() => setF({ ...f, sizes: f.sizes.filter((_, j) => j !== i) })} aria-label="شيل الحجم"><Trash2 size={15} /></button>
+          </div>
+        ))}
+
+        <label className="ax-form__f"><span>الوصف</span><textarea rows={2} value={f.description} onChange={set('description')} /></label>
+        <label className="ax-form__f">
+          <span>الصورة <small>(لينك أو مسار زي /Images/koshary.jpg)</small></span>
+          <input dir="ltr" value={f.image} onChange={set('image')} />
+        </label>
+        {f.image && <img className="ax-form__img" src={f.image} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+        <label className="ax-switch">
+          <input type="checkbox" checked={!f.hidden} onChange={(e) => setF({ ...f, hidden: !e.target.checked })} />
+          <i /> {f.hidden ? 'مخفي من المنيو' : 'ظاهر في المنيو'}
+        </label>
+      </div>
+    </Drawer>
+  );
+}
+
+export default function MenuManager({ boot, request, onItemSaved, onTogglePin, toast }) {
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('all');
+  const [vis, setVis] = useState('all');
+  const [editing, setEditing] = useState(null);
+  const [busyRow, setBusyRow] = useState(null);
+
+  const menu = useMemo(() => boot?.menu || [], [boot]);
+  const categories = boot?.categories || [];
+  const pins = boot?.pins || [];
+  const counts = useMemo(() => menu.reduce((c, m) => ({ ...c, [m.category]: (c[m.category] || 0) + 1 }), {}), [menu]);
+
+  const query = norm(q);
+  const shown = menu.filter((m) =>
+    (cat === 'all' || m.category === cat)
+    && (vis === 'all' || (vis === 'hidden' ? m.hidden : !m.hidden))
+    && (!query || norm(m.name).includes(query)));
+
+  const toggleHidden = async (m) => {
+    setBusyRow(m.row);
+    const r = await request({
+      action: 'assistantMenuSave',
+      item: { row: m.row, expectName: m.name, category: m.category, name: m.name, price: m.basePrice, sizes: m.sizes, discount: m.discount, description: m.description, image: m.image, hidden: !m.hidden },
+    });
+    setBusyRow(null);
+    if (r.success) { onItemSaved(r.item, m); toast(r.item.hidden ? `${m.name} اتخفى من المنيو` : `${m.name} رجع المنيو`); }
+    else toast(r.error || 'محصلش التغيير', 'err');
+  };
+
+  return (
+    <div className="ax-page ax-menu">
+      <aside className="ax-menu__cats">
+        <button className={cat === 'all' ? 'on' : ''} onClick={() => setCat('all')}>كل الأصناف <i>{menu.length}</i></button>
+        {categories.filter((c) => counts[c]).map((c) => (
+          <button key={c} className={cat === c ? 'on' : ''} onClick={() => setCat(c)}>{c} <i>{counts[c]}</i></button>
+        ))}
+      </aside>
+
+      <div className="ax-menu__main">
+        <div className="ax-filters">
+          <label className="ax-search ax-search--sm">
+            <Search size={16} />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="دوّر على صنف" />
+            {q && <button onClick={() => setQ('')} aria-label="امسح"><X size={14} /></button>}
+          </label>
+          <Seg value={vis} onChange={setVis} options={[{ key: 'all', label: 'الكل' }, { key: 'shown', label: 'الظاهر' }, { key: 'hidden', label: 'المخفي', count: menu.filter((m) => m.hidden).length }]} />
+          <button className="ax-btn ax-btn--primary" onClick={() => setEditing(blank(cat === 'all' ? '' : cat))}><Plus size={17} /> صنف جديد</button>
+        </div>
+        <p className="ax-menu__hint"><Pin size={13} /> المثبّت بيظهر أول حاجة في «الأكثر طلباً» عند الكاشير ({pins.length}/12)</p>
+
+        <div className="ax-menu__list">
+          {shown.length === 0 && <Empty title="مفيش أصناف هنا" />}
+          {shown.map((m) => {
+            const pinned = pins.includes(m.name);
+            return (
+              <article key={m.row} className={`ax-mi${m.hidden ? ' is-hidden' : ''}`}>
+                <Thumb src={m.image} name={m.name} size={52} />
+                <div className="ax-mi__txt">
+                  <b>{m.name}</b>
+                  <span>{m.category}{m.description && ` · ${m.description}`}</span>
+                  <div className="ax-mi__tags">
+                    {m.hidden && <i className="is-hidden">مخفي</i>}
+                    {m.discount > 0 && <i className="is-off">خصم {m.discount}%</i>}
+                    {m.sizes.map((s) => <i key={s.name}>{s.name} {s.price}</i>)}
+                  </div>
+                </div>
+                <div className="ax-mi__price">
+                  {m.discount > 0 && <s>{money(m.basePrice)}</s>}
+                  <b>{money(m.price)}</b>
+                </div>
+                <div className="ax-mi__btns">
+                  <button className={`ax-icon ax-icon--sm${pinned ? ' is-on' : ''}`} onClick={() => onTogglePin(m.name)} disabled={m.hidden} title={pinned ? 'شيل التثبيت' : 'ثبّت عند الكاشير'}><Pin size={16} /></button>
+                  <button className="ax-icon ax-icon--sm" onClick={() => toggleHidden(m)} disabled={busyRow === m.row} title={m.hidden ? 'أظهره' : 'اخفيه'}>
+                    {busyRow === m.row ? <Loader2 size={16} className="ax-spin" /> : m.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                  <button className="ax-icon ax-icon--sm" onClick={() => setEditing(m)} title="تعديل"><Pencil size={16} /></button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+
+      {editing && (
+        <MenuForm
+          item={editing} categories={categories} request={request} onClose={() => setEditing(null)}
+          onSaved={(saved, before) => { onItemSaved(saved, before); setEditing(null); toast(before.row ? 'الصنف اتعدّل' : `${saved.name} اتضاف للمنيو`); }}
+        />
+      )}
+    </div>
+  );
+}
