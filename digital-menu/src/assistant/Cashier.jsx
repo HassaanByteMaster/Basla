@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ChevronUp, Loader2, ReceiptText, Send, ShoppingBag, Trash2 } from 'lucide-react';
+import { ChevronUp, Loader2, MessageSquareText, ReceiptText, Send, ShoppingBag, Trash2 } from 'lucide-react';
 import { TAKEAWAY, addLine, linesPayload, linesTotal, makeLine, money, uid } from './lib';
 import { Catalog } from './Picker';
 import { Empty, LineList } from './ui';
@@ -66,8 +66,8 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
           </header>
 
           <div className="ax-tk__table">
-            <label className={`ax-field ax-field--table${takeaway ? ' is-dim' : ''}`}>
-              <span>طاولة</span>
+            <label className={`ax-box ax-box--table-lg${takeaway ? ' is-dim' : ''}`}>
+              <span className="ax-box__pre">طاولة</span>
               <input
                 ref={tableRef} inputMode="numeric" placeholder="—" value={takeaway ? '' : t.table} disabled={takeaway}
                 onChange={(e) => { setT({ ...t, table: e.target.value }); setErr(''); }}
@@ -87,7 +87,10 @@ export default function Cashier({ boot, request, onCreated, onTogglePin }) {
             )}
           </div>
 
-          <input className="ax-field-input" placeholder="ملاحظة للمطبخ (اختياري)" value={t.note} onChange={(e) => setT({ ...t, note: e.target.value })} />
+          <label className="ax-box">
+            <MessageSquareText size={17} className="ax-box__icon" />
+            <input placeholder="ملاحظة للمطبخ (اختياري)" value={t.note} onChange={(e) => setT({ ...t, note: e.target.value })} />
+          </label>
 
           {err && <div className="ax-banner ax-banner--err">{err}</div>}
 

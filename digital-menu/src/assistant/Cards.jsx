@@ -2,6 +2,7 @@ import { ArrowLeft, Check, Loader2, Minus, Pencil, Plus, ReceiptText, Sparkles, 
 import { itemLabel, money, num, tableLabel } from './lib';
 import { BarList, ColumnChart } from './Charts';
 import { Delta, StatusChip } from './ui';
+import Select from './Select';
 
 function CardActions({ state, confirmLabel, onConfirm, onCancel, disabled, danger }) {
   if (state === 'sending') return <div className="ax-card__status"><Loader2 size={16} className="ax-spin" /> بيتنفّذ…</div>;
@@ -60,9 +61,10 @@ export function OrderTicket({ action, onEdit, onConfirm, onCancel }) {
             <div className="ax-ticket__name">
               {l.name}
               {pending && l.sizes ? (
-                <select value={l.size} onChange={(e) => setLine(i, { size: e.target.value })}>
-                  {l.sizes.map((s) => <option key={s.label} value={s.name}>{s.label} · {s.price}</option>)}
-                </select>
+                <Select
+                  size="sm" variant="paper" ariaLabel="الحجم" minWidth={170} value={l.size} onChange={(v) => setLine(i, { size: v })}
+                  options={l.sizes.map((s) => ({ value: s.name, label: s.label || 'عادي', hint: money(s.price) }))}
+                />
               ) : l.size && <em> ({l.size})</em>}
             </div>
             <span className="ax-ticket__price">{money(l.unit * l.qty)}</span>

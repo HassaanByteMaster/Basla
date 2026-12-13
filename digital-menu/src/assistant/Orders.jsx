@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronLeft, Inbox, Loader2, Plus, Search, X } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, Filter, Inbox, Loader2, Lock, MessageSquareText, Plus, Search, X } from 'lucide-react';
 import {
   STATUS, STATUS_KEYS, TAKEAWAY, addLine, itemLabel, linesFromOrder, linesPayload, linesTotal, makeLine, money, num, tableLabel,
 } from './lib';
 import { Catalog } from './Picker';
 import { Drawer, Empty, LineList, Seg, StatusChip } from './ui';
+import Select from './Select';
 
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const daysAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return ymd(d); };
@@ -55,12 +56,19 @@ export default function Orders({ request, onEdit, version }) {
           {q && <button onClick={() => reset(setQ)('')} aria-label="امسح"><X size={14} /></button>}
         </label>
         <Seg value={period} onChange={reset(setPeriod)} options={PERIODS.map((p) => ({ key: p.key, label: p.label }))} />
-        <select className="ax-select" value={status} onChange={(e) => reset(setStatus)(e.target.value)} aria-label="الحالة">
-          <option value="all">كل الحالات</option>
-          <option value="active">الشغالين بس</option>
-          {STATUS_KEYS.map((s) => <option key={s} value={s}>{STATUS[s].label}</option>)}
-        </select>
-        <input className="ax-select ax-select--table" value={table} onChange={(e) => reset(setTable)(e.target.value)} placeholder="طاولة" inputMode="numeric" />
+        <Select
+          ariaLabel="الحالة" value={status} onChange={reset(setStatus)} icon={<Filter size={15} className="ax-dd__icon" />}
+          options={[
+            { value: 'all', label: 'كل الحالات' },
+            { value: 'active', label: 'الشغالين بس', sub: 'جديد وبيتحضّر وجاهز' },
+            ...STATUS_KEYS.map((k) => ({ value: k, label: STATUS[k].label, tone: STATUS[k].tone })),
+          ]}
+        />
+        <label className="ax-box ax-box--sm ax-box--table">
+          <span className="ax-box__pre">طاولة</span>
+          <input value={table} onChange={(e) => reset(setTable)(e.target.value)} placeholder="الكل" inputMode="numeric" />
+          {table && <button type="button" className="ax-box__clear" onClick={() => reset(setTable)('')} aria-label="امسح"><X size={13} /></button>}
+        </label>
       </div>
 
       <div className="ax-orders__sum">
@@ -161,9 +169,9 @@ export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved
           </div>
 
           <div className="ax-editor__row">
-            <label className="ax-field ax-field--table">
-              <span>طاولة</span>
-              <input value={table === TAKEAWAY ? '' : table} placeholder={table === TAKEAWAY ? TAKEAWAY : '—'} onChange={(e) => setTable(e.target.value)} />
+            <label className={`ax-box ax-box--table-lg${table === TAKEAWAY ? ' is-dim' : ''}`}>
+              <span className="ax-box__pre">طاولة</span>
+              <input inputMode="numeric" value={table === TAKEAWAY ? '' : table} placeholder={table === TAKEAWAY ? TAKEAWAY : '—'} onChange={(e) => setTable(e.target.value)} />
             </label>
             <button className={`ax-toggle${table === TAKEAWAY ? ' on' : ''}`} onClick={() => setTable(table === TAKEAWAY ? String(order.table === TAKEAWAY ? '' : order.table) : TAKEAWAY)}>تيك أواي</button>
           </div>
@@ -176,9 +184,15 @@ export function OrderEditor({ order, boot, menuByName, request, onClose, onSaved
           {!lines.length && <div className="ax-banner">الأوردر لازم يفضل فيه صنف. لو عايز تلغيه اختار «ملغي» فوق.</div>}
 
           <label className="ax-label" htmlFor="ax-note">ملاحظة للمطبخ</label>
-          <input id="ax-note" className="ax-field-input" value={note} onChange={(e) => setNote(e.target.value)} />
+          <label className="ax-box">
+            <MessageSquareText size={17} className="ax-box__icon" />
+            <input id="ax-note" value={note} placeholder="من غير بصل، صلصة زيادة…" onChange={(e) => setNote(e.target.value)} />
+          </label>
           <label className="ax-label" htmlFor="ax-inote">ملاحظة داخلية <small>(مش بتظهر للمطبخ)</small></label>
-          <input id="ax-inote" className="ax-field-input" value={inote} onChange={(e) => setInote(e.target.value)} />
+          <label className="ax-box">
+            <Lock size={16} className="ax-box__icon" />
+            <input id="ax-inote" value={inote} placeholder="للإدارة بس" onChange={(e) => setInote(e.target.value)} />
+          </label>
         </div>
         {picker && (
           <div className="ax-editor__picker">

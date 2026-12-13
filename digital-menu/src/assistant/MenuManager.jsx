@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Eye, EyeOff, Loader2, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, ImageIcon, Loader2, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
 import { money, norm } from './lib';
 import { Drawer, Empty, Seg, Thumb } from './ui';
+import Select from './Select';
 
 const blank = (category) => ({ category: category || '', name: '', price: '', sizes: [], discount: 0, description: '', image: '', hidden: false });
 
@@ -52,17 +53,26 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
       )}
     >
       <div className="ax-form">
-        <label className="ax-form__f"><span>اسم الصنف</span><input value={f.name} onChange={set('name')} autoFocus={isNew} /></label>
         <label className="ax-form__f">
-          <span>القسم</span>
-          <select value={f.category} onChange={set('category')}>
-            <option value="" disabled>اختار القسم</option>
-            {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
+          <span>اسم الصنف</span>
+          <span className="ax-box"><input value={f.name} onChange={set('name')} autoFocus={isNew} placeholder="مثلاً: طاجن فراخ بالمشروم" /></span>
         </label>
+        <div className="ax-form__f">
+          <span>القسم</span>
+          <Select
+            block ariaLabel="القسم" placeholder="اختار القسم" value={f.category} onChange={(v) => setF({ ...f, category: v })}
+            options={categories.map((c) => ({ value: c, label: c }))}
+          />
+        </div>
         <div className="ax-form__row">
-          <label className="ax-form__f"><span>السعر الأساسي</span><input inputMode="decimal" value={f.price} onChange={set('price')} /></label>
-          <label className="ax-form__f"><span>خصم %</span><input inputMode="numeric" value={f.discount || ''} placeholder="0" onChange={set('discount')} /></label>
+          <label className="ax-form__f">
+            <span>السعر الأساسي</span>
+            <span className="ax-box"><input inputMode="decimal" value={f.price} onChange={set('price')} placeholder="0" /><em className="ax-box__suf">ج.م</em></span>
+          </label>
+          <label className="ax-form__f">
+            <span>خصم</span>
+            <span className="ax-box"><input inputMode="numeric" value={f.discount || ''} placeholder="0" onChange={set('discount')} /><em className="ax-box__suf">%</em></span>
+          </label>
         </div>
         {d > 0 && Number(f.price) > 0 && <div className="ax-form__hint">السعر بعد الخصم: <b>{money(after(f.price))}</b></div>}
 
@@ -72,16 +82,19 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
         </div>
         {f.sizes.map((s, i) => (
           <div key={i} className="ax-form__size">
-            <input placeholder="الاسم (صغير، كبير…)" value={s.name} onChange={(e) => setSize(i, 'name', e.target.value)} />
-            <input placeholder="السعر" inputMode="decimal" value={s.price} onChange={(e) => setSize(i, 'price', e.target.value)} />
+            <span className="ax-box"><em className="ax-box__num">{i + 1}</em><input placeholder="الاسم (صغير، كبير…)" value={s.name} onChange={(e) => setSize(i, 'name', e.target.value)} /></span>
+            <span className="ax-box"><input placeholder="السعر" inputMode="decimal" value={s.price} onChange={(e) => setSize(i, 'price', e.target.value)} /><em className="ax-box__suf">ج.م</em></span>
             <button className="ax-icon ax-icon--sm" onClick={() => setF({ ...f, sizes: f.sizes.filter((_, j) => j !== i) })} aria-label="شيل الحجم"><Trash2 size={15} /></button>
           </div>
         ))}
 
-        <label className="ax-form__f"><span>الوصف</span><textarea rows={2} value={f.description} onChange={set('description')} /></label>
+        <label className="ax-form__f">
+          <span>الوصف <small>(بيظهر للزبون تحت اسم الصنف)</small></span>
+          <span className="ax-box ax-box--area"><textarea rows={2} value={f.description} onChange={set('description')} placeholder="اختياري" /></span>
+        </label>
         <label className="ax-form__f">
           <span>الصورة <small>(لينك أو مسار زي /Images/koshary.jpg)</small></span>
-          <input dir="ltr" value={f.image} onChange={set('image')} />
+          <span className="ax-box"><ImageIcon size={16} className="ax-box__icon" /><input dir="ltr" value={f.image} onChange={set('image')} placeholder="/Images/…" /></span>
         </label>
         {f.image && <img className="ax-form__img" src={f.image} alt="" onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
         <label className="ax-switch">

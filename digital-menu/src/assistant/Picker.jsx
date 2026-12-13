@@ -131,13 +131,13 @@ export function Catalog({ boot, onAdd, popular = true, onTogglePin, autoFocus })
       <label className="ax-search">
         <Search size={18} />
         <input
-          ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="دوّر على صنف… (اضغط /)"
+          ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="دوّر على صنف…"
           onKeyDown={(e) => {
             if (e.key === 'Enter' && shown.length === 1) { tapItem(shown[0]); setQ(''); }
             if (e.key === 'Escape') setQ('');
           }}
         />
-        {q && <button onClick={() => setQ('')} aria-label="امسح"><X size={16} /></button>}
+        {q ? <button onClick={() => setQ('')} aria-label="امسح"><X size={16} /></button> : autoFocus && <kbd className="ax-kbd">/</kbd>}
       </label>
 
       {popular && !query && quick.length > 0 && (

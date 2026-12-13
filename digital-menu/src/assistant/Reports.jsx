@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Loader2, PackageX, Sparkles } from 'lucide-react';
+import { GitCompareArrows, Loader2, PackageX, Sparkles } from 'lucide-react';
 import { money, num } from './lib';
 import { BarList, ChartCard, ColumnChart } from './Charts';
 import { Delta, Seg } from './ui';
+import Select from './Select';
 
 const PERIODS = [
   { key: 'today', label: 'النهارده' },
@@ -50,10 +51,14 @@ export default function Reports({ request, onAsk }) {
     <div className="ax-page ax-reports">
       <div className="ax-filters">
         <Seg value={period} onChange={setPeriod} options={PERIODS} className="ax-seg--scroll" />
-        <select className="ax-select" value={compare} onChange={(e) => setCompare(e.target.value)} aria-label="المقارنة">
-          <option value="previous_period">قارن بالفترة اللي قبلها</option>
-          <option value="same_period_last_week">قارن بنفس الفترة الأسبوع اللي فات</option>
-        </select>
+        <Select
+          ariaLabel="المقارنة" value={compare} onChange={setCompare} minWidth={260}
+          icon={<GitCompareArrows size={15} className="ax-dd__icon" />}
+          options={[
+            { value: 'previous_period', label: 'قارن بالفترة اللي قبلها', sub: 'نفس عدد الأيام بالظبط قبلها' },
+            { value: 'same_period_last_week', label: 'قارن بالأسبوع اللي فات', sub: 'نفس الأيام والساعات من أسبوع' },
+          ]}
+        />
         {loading && <Loader2 size={18} className="ax-spin ax-muted" />}
       </div>
       {err && <div className="ax-banner ax-banner--err">{err}</div>}

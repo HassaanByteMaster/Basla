@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, Plus, Trash2, X } from 'lucide-react';
 import { STATUS, money, pctChange } from './lib';
+import Select from './Select';
 
 export function StatusChip({ status, label }) {
   const s = STATUS[status];
@@ -83,9 +84,10 @@ export function LineList({ lines, onChange, compact }) {
           <div className="ax-lines__name">
             <span>{l.name}</span>
             {l.sizes ? (
-              <select value={l.size || ''} onChange={(e) => set(i, { size: e.target.value })} aria-label="الحجم">
-                {l.sizes.map((s) => <option key={s.label} value={s.name}>{s.label} · {s.price}</option>)}
-              </select>
+              <Select
+                size="sm" ariaLabel="الحجم" minWidth={170} value={l.size || ''} onChange={(v) => set(i, { size: v })}
+                options={l.sizes.map((s) => ({ value: s.name, label: s.label || 'عادي', hint: money(s.price) }))}
+              />
             ) : l.size ? <em>{l.size}</em> : null}
             {l.extra && <small className="ax-lines__extra">{l.extra}</small>}
             {l.missing && <small className="ax-lines__warn">مش موجود في المنيو دلوقتي، شيله</small>}
