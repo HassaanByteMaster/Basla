@@ -35,7 +35,14 @@ export async function callApi(payload) {
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify(payload),
   });
-  return res.json();
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Apps Script بيرجّع صفحة HTML لما يحصل خطأ في السكريبت نفسه أو لما يخلص الحد اليومي
+    const hint = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(`رد غريب من Apps Script: ${hint || res.status}`);
+  }
 }
 
 export const money = (n) => `${Math.round(Number(n || 0)).toLocaleString('en-US')} ج.م`;

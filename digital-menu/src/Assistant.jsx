@@ -218,7 +218,10 @@ export default function Assistant() {
         <img src={BRAND_CONFIG.logo} alt="" className="ax-head__logo" />
         <div className="ax-head__title">
           <b>مساعد {BRAND_CONFIG.name}</b>
-          <span><i className={`ax-dot${live.error ? ' is-off' : ''}`} /> {live.error ? 'مش متوصل' : 'متوصل بشيت الطلبات'}</span>
+          <span title={live.error || ''}>
+            <i className={`ax-dot${live.error ? ' is-off' : live.data ? '' : ' is-wait'}`} />
+            {live.error ? 'مش متوصل' : live.data ? 'متوصل بشيت الطلبات' : 'بيتصل…'}
+          </span>
         </div>
         <div className="ax-head__tools">
           <button className="ax-icon ax-head__panel" onClick={() => setPanelOpen(true)} aria-label="الطلبات الشغالة">

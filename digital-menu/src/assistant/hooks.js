@@ -86,8 +86,8 @@ export function useLive(pin, onAuthFail) {
       seen.current = new Set(ids);
       setData(r);
       setError('');
-    } catch {
-      setError('النت فاصل؟ هحاول تاني بعد شوية.');
+    } catch (e) {
+      setError(e?.message?.startsWith('رد غريب') ? e.message : 'النت فاصل؟ هحاول تاني بعد شوية.');
     } finally {
       busy.current = false;
       setLoading(false);
