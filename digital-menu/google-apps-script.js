@@ -538,6 +538,7 @@ function doPost(e) {
 
   if (payload.action === 'submitOrder')  return _handleSubmitOrder(ss, payload);
   if (payload.action === 'updateStatus') return _handleUpdateStatus(ss, payload);
+  if (String(payload.action || '').indexOf('assistant') === 0) return _assistantRoute(ss, payload);
   return _json({ error: 'Unknown action: ' + payload.action });
 }
 
