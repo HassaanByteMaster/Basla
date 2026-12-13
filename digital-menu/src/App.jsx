@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BRAND_CONFIG, MENU_DATA, SLIDER_IMAGES, OFFERS_DATA } from './config';
 import QRGenerator from './QRGenerator';
+import Assistant from './Assistant';
 import './App.css';
 
 // ──── Custom brand icons ────
@@ -1071,6 +1072,10 @@ export default function App() {
 
   if (page === 'qr') {
     return <QRGenerator />;
+  }
+
+  if (page === 'assistant') {
+    return <Assistant />;
   }
 
   return <CartProvider><MenuPage /></CartProvider>;
