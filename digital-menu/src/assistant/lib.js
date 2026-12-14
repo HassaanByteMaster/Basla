@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { BRAND_CONFIG } from '../config';
 
 export const PIN_KEY = 'basla_assistant_pin';
@@ -12,6 +13,13 @@ export const BOOT_KEY = 'basla_boot_cache';
 export const BRIEF_KEY = 'basla_brief_v1';
 export const MAX_RECORD_SEC = 60;
 export const LIVE_POLL_MS = 12000;
+
+// حركة التيكت من عمود لعمود (View Transitions في كروم). من غيرها التحديث بيحصل عادي
+export function viewTransition(update) {
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (!document.startViewTransition || reduce || document.visibilityState !== 'visible') { update(); return; }
+  document.startViewTransition(() => flushSync(update));
+}
 
 export const STATUS = {
   new: { label: 'جديد', tone: 'red', next: 'preparing', nextLabel: 'ابدأ التحضير' },

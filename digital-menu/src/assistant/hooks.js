@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ACTIVE_KEYS, BOOT_KEY, LIVE_POLL_MS, MAX_RECORD_SEC, blobToBase64, callApi, isNetworkFail, local, netError, outbox, pickMime } from './lib';
+import { ACTIVE_KEYS, BOOT_KEY, LIVE_POLL_MS, MAX_RECORD_SEC, blobToBase64, callApi, isNetworkFail, local, netError, outbox, pickMime, viewTransition } from './lib';
 
 export function useRecorder(onAudio, onError) {
   const [recording, setRecording] = useState(false);
@@ -113,6 +113,8 @@ export function useLive(pin, onAuthFail, onNewOrders) {
   const [fresh, setFresh] = useState([]);
   const onNew = useRef(onNewOrders);
   useEffect(() => { onNew.current = onNewOrders; });
+  const statusOf = useRef(new Map());
+  useEffect(() => { statusOf.current = new Map((data?.active || []).map((o) => [o.id, o.status])); }, [data]);
 
   const refresh = useCallback(async () => {
     if (!pin || busy.current) return;
@@ -130,7 +132,10 @@ export function useLive(pin, onAuthFail, onNewOrders) {
         if (incoming.length) onNew.current?.(incoming);
       }
       seen.current = new Set([...(seen.current || []), ...ids]);
-      setData(r);
+      // لو تيكت اتنقل أو اتضاف أو اتشال، الحركة بتبان على كل الأجهزة مش بس اللي داس
+      const before = statusOf.current;
+      const changed = before.size > 0 && (r.active.some((o) => before.get(o.id) !== o.status) || [...before.keys()].some((id) => !ids.includes(id)));
+      if (changed) viewTransition(() => setData(r)); else setData(r);
       setError('');
     } catch (e) {
       setError(e?.message?.startsWith('رد غريب') ? e.message : 'النت فاصل؟ هحاول تاني بعد شوية.');

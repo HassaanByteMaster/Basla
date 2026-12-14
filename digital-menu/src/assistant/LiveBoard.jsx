@@ -1,16 +1,20 @@
 import { useState } from 'react';
-import { AlarmClock, ChefHat, Clock, Pencil, Printer, ReceiptText, RefreshCw, UserRound, Wallet, X } from 'lucide-react';
+import { AlarmClock, ChefHat, Clock, Pencil, Printer, ReceiptText, RefreshCw, ShoppingBag, UserRound, Wallet, X } from 'lucide-react';
 import Select from './Select';
-import { PAY_LABEL, STATUS, TAKEAWAY, itemLabel, money, num, tableLabel } from './lib';
-import { Empty, Seg } from './ui';
+import { PAY_LABEL, STATUS, TAKEAWAY, itemLabel, money, num } from './lib';
+import { CountUp, Empty, Seg } from './ui';
 
 const COL_TITLE = { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز للتسليم', bill: 'مستني الحساب' };
+const COL_SHORT = { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز', bill: 'الحساب' };
 
 const PRINT_OPTS = [
   { value: 'kitchen', label: 'تيكت المطبخ', sub: 'من غير أسعار، خط كبير', icon: <ChefHat size={15} /> },
   { value: 'receipt', label: 'إيصال للعميل', sub: 'بالأسعار والإجمالي', icon: <ReceiptText size={15} /> },
   { value: 'both', label: 'الاتنين', icon: <Printer size={15} /> },
 ];
+
+// التيكت: ورق حراري، فوقه شريط بلون الحالة بيتملي مع الوقت لحد 20 دقيقة (وقت التأخير)
+const LATE_MIN = 20;
 
 function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint, onPay, can }) {
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -20,62 +24,77 @@ function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint, onPay, can }
   const unpaid = order.paid === false && !order.refunded;
   const payable = unpaid && can('orders.pay');
   const isBill = order.status === 'delivered';
+  const takeaway = order.table === TAKEAWAY;
   const printOpts = kitchen ? PRINT_OPTS.slice(0, 1) : PRINT_OPTS;
+  const pct = isBill ? 100 : Math.min(100, Math.max(4, (order.minutes / LATE_MIN) * 100));
   return (
-    <article className={`ax-order ax-order--${isBill ? 'bill' : order.status}${fresh ? ' is-fresh' : ''}${late ? ' is-late' : ''}`}>
-      <header>
-        <span className="ax-order__id">#{order.id}</span>
-        <span className="ax-order__table">{tableLabel(order.table)}</span>
-        {order.source === 'qr' && <i className="ax-src" title="من منيو الزبون">QR</i>}
-        {!kitchen && order.paid && order.payMethod && <i className="ax-paid" title="اتدفع">{PAY_LABEL[order.payMethod] || 'مدفوع'}</i>}
-        <span className={`ax-order__time${late ? ' late' : order.minutes >= 12 ? ' warn' : ''}`}>
-          {late ? <AlarmClock size={13} /> : <Clock size={13} />} {order.minutes} د
-        </span>
-      </header>
-      {order.customerName && <div className="ax-order__cust"><UserRound size={13} /> {order.customerName}</div>}
-      <ul>
-        {order.lines.map((l, i) => (
-          <li key={i}><b>{l.qty}×</b> {itemLabel(l)}{l.extra && <em> · {l.extra}</em>}</li>
-        ))}
-      </ul>
-      {order.note && <div className="ax-order__note">{order.note}</div>}
-      {order.internalNote && (
-        <div className={`ax-order__inote${order.internalNote.startsWith('⚠️') ? ' is-warn' : ''}`}>{order.internalNote}</div>
-      )}
-      <footer>
-        {kitchen ? <span /> : (
-          <b className="ax-order__amt">
-            {money(order.total)}
-            {order.discount > 0 && <small>خصم {money(order.discount)}</small>}
-          </b>
-        )}
-        {confirmCancel ? (
-          <span className="ax-order__confirm">
-            متأكد؟
-            <button className="ax-mini ax-mini--danger" onClick={() => onStatus(order.id, 'cancelled')}>ألغي</button>
-            <button className="ax-mini" onClick={() => setConfirmCancel(false)}>لأ</button>
+    <div className="ax-hang" style={{ viewTransitionName: `tk-${order.id}` }}>
+      <article className={`ax-order ax-order--${isBill ? 'bill' : order.status}${fresh ? ' is-fresh' : ''}${late ? ' is-late' : ''}`}>
+        <div className="ax-order__band" aria-hidden="true"><i style={{ width: `${pct}%` }} /></div>
+        <header>
+          <div className="ax-order__head">
+            <span className="ax-order__id">#{order.id}</span>
+            <span className="ax-order__tags">
+              {order.source === 'qr' && <i className="ax-src" title="من منيو الزبون">QR</i>}
+              {!kitchen && order.paid && order.payMethod && <i className="ax-tstamp ax-tstamp--paid" title="اتدفع">مدفوع · {PAY_LABEL[order.payMethod] || ''}</i>}
+            </span>
+          </div>
+          <span className={`ax-order__table${takeaway ? ' is-ta' : ''}`}>
+            {takeaway ? <><ShoppingBag size={15} /> تيك أواي</> : <><small>طاولة</small><b>{order.table}</b></>}
           </span>
-        ) : (
-          <span className="ax-order__btns">
-            {!kitchen && !isBill && <button className="ax-mini ax-mini--ghost" onClick={() => setConfirmCancel(true)} aria-label="إلغاء الأوردر" title="إلغاء"><X size={14} /></button>}
-            {can('orders.edit') && !isBill && <button className="ax-mini ax-mini--ghost" onClick={() => onEdit(order)} aria-label="تعديل الأوردر" title="تعديل"><Pencil size={14} /></button>}
-            {(can('print') || can('print.kitchen')) && (
-              <Select
-                trigger={<Printer size={14} />} className="ax-mini ax-mini--ghost" title="طباعة" ariaLabel="طباعة" minWidth={210}
-                value={null} options={printOpts} onChange={(k) => onPrint(order, k)}
-              />
-            )}
-            {payable && (isBill || order.table === TAKEAWAY || !next) && (
-              <button className="ax-mini ax-mini--pay" onClick={() => onPay(order)}><Wallet size={14} /> حاسب</button>
-            )}
-            {payable && !isBill && next && order.table !== TAKEAWAY && (
-              <button className="ax-mini ax-mini--ghost" onClick={() => onPay(order)} title="حاسب دلوقتي" aria-label="حاسب"><Wallet size={14} /></button>
-            )}
-            {next && <button className={`ax-mini ax-mini--${s.tone}`} onClick={() => onStatus(order.id, next)}>{s.nextLabel}</button>}
+        </header>
+        <div className="ax-order__meta">
+          <span className={`ax-order__time${late ? ' late' : order.minutes >= 12 ? ' warn' : ''}`}>
+            {late ? <AlarmClock size={13} /> : <Clock size={13} />} {order.minutes} د
           </span>
+          {order.customerName && <span className="ax-order__cust"><UserRound size={13} /> {order.customerName}</span>}
+          {late && <i className="ax-tstamp ax-tstamp--late">متأخر</i>}
+        </div>
+        <ul>
+          {order.lines.map((l, i) => (
+            <li key={i}><b>{l.qty}×</b> <span>{itemLabel(l)}{l.extra && <em> · {l.extra}</em>}</span></li>
+          ))}
+        </ul>
+        {order.note && <div className="ax-order__note">{order.note}</div>}
+        {order.internalNote && (
+          <div className={`ax-order__inote${order.internalNote.startsWith('⚠️') ? ' is-warn' : ''}`}>{order.internalNote}</div>
         )}
-      </footer>
-    </article>
+        <div className="ax-order__tear" aria-hidden="true" />
+        <footer>
+          {kitchen ? <span /> : (
+            <b className="ax-order__amt">
+              {money(order.total)}
+              {order.discount > 0 && <small>خصم {money(order.discount)}</small>}
+            </b>
+          )}
+          {confirmCancel ? (
+            <span className="ax-order__confirm">
+              متأكد؟
+              <button className="ax-mini ax-mini--danger" onClick={() => onStatus(order.id, 'cancelled')}>ألغي</button>
+              <button className="ax-mini" onClick={() => setConfirmCancel(false)}>لأ</button>
+            </span>
+          ) : (
+            <span className="ax-order__btns">
+              {!kitchen && !isBill && <button className="ax-mini ax-mini--ghost" onClick={() => setConfirmCancel(true)} aria-label="إلغاء الأوردر" title="إلغاء"><X size={14} /></button>}
+              {can('orders.edit') && !isBill && <button className="ax-mini ax-mini--ghost" onClick={() => onEdit(order)} aria-label="تعديل الأوردر" title="تعديل"><Pencil size={14} /></button>}
+              {(can('print') || can('print.kitchen')) && (
+                <Select
+                  trigger={<Printer size={14} />} className="ax-mini ax-mini--ghost" title="طباعة" ariaLabel="طباعة" minWidth={210}
+                  value={null} options={printOpts} onChange={(k) => onPrint(order, k)}
+                />
+              )}
+              {payable && (isBill || takeaway || !next) && (
+                <button className="ax-mini ax-mini--pay" onClick={() => onPay(order)}><Wallet size={14} /> حاسب</button>
+              )}
+              {payable && !isBill && next && !takeaway && (
+                <button className="ax-mini ax-mini--ghost" onClick={() => onPay(order)} title="حاسب دلوقتي" aria-label="حاسب"><Wallet size={14} /></button>
+              )}
+              {next && <button className={`ax-mini ax-mini--to-${next}`} onClick={() => onStatus(order.id, next)}>{s.nextLabel}</button>}
+            </span>
+          )}
+        </footer>
+      </article>
+    </div>
   );
 }
 
@@ -95,9 +114,9 @@ export default function LiveBoard({ live, can, onStatus, onEdit, onPrint, onPay,
     <div className={`ax-page ax-live${bills ? ' has-bills' : ''}`}>
       <div className="ax-live__top">
         <div className={`ax-kpis${rev ? '' : ' ax-kpis--cashier'}`}>
-          {rev && <div className="ax-kpi ax-kpi--hero"><small>مبيعات النهارده</small><b>{k ? money(k.revenue) : '—'}</b></div>}
-          <div className="ax-kpi"><small>طلبات النهارده</small><b>{k ? num(k.orders) : '—'}</b></div>
-          {rev && <div className="ax-kpi"><small>متوسط الطلب</small><b>{k ? money(k.avg) : '—'}</b></div>}
+          {rev && <div className="ax-kpi ax-kpi--hero"><small>مبيعات النهارده</small><b>{k ? <CountUp value={k.revenue} format={money} /> : '—'}</b></div>}
+          <div className="ax-kpi"><small>طلبات النهارده</small><b>{k ? <CountUp value={k.orders} format={num} /> : '—'}</b></div>
+          {rev && <div className="ax-kpi"><small>متوسط الطلب</small><b>{k ? <CountUp value={k.avg} format={money} /> : '—'}</b></div>}
           <div className="ax-kpi"><small>شغالين دلوقتي</small><b>{k ? num(k.active) : '—'}</b></div>
           {bills && <div className={`ax-kpi${k?.unpaid ? ' ax-kpi--pay' : ''}`}><small>مش مدفوع</small><b>{k ? num(k.unpaid || 0) : '—'}</b></div>}
           <div className={`ax-kpi${lateIds.size ? ' ax-kpi--alert' : ''}`}><small>متأخرين</small><b>{num(lateIds.size)}</b></div>
@@ -111,7 +130,7 @@ export default function LiveBoard({ live, can, onStatus, onEdit, onPrint, onPay,
 
       <Seg
         className="ax-live__seg" value={col} onChange={setCol}
-        options={cols.map((c) => ({ key: c, label: COL_TITLE[c], count: by[c].length }))}
+        options={cols.map((c) => ({ key: c, label: COL_SHORT[c], count: by[c].length }))}
       />
 
       <div className="ax-board">

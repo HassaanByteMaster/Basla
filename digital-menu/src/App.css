@@ -2715,3 +2715,83 @@
 }
 /* تحميل اللوحة وصفحة الـ QR */
 .page-loading { min-height: 100dvh; display: grid; place-items: center; background: #0B0A09; }
+
+/* ═══════════════════════════════════════════════════════════
+   v6 «بصلة»: لوحة منيو زي يافطة المحل
+   خط لاليزار للعناوين والأسعار، ونقط بين الاسم والسعر زي المنيو المطبوع
+   ═══════════════════════════════════════════════════════════ */
+.header__name { font-family: var(--display); font-weight: 400; font-size: 1.35rem; line-height: 1.1; letter-spacing: 0; }
+.header__sub { font-weight: 400; }
+
+.hero { padding-top: 48px; }
+.hero__glow { background: radial-gradient(ellipse 55% 60% at 50% -10%, rgba(245, 137, 10, .16), transparent); }
+.hero__title {
+  font-family: var(--display); font-weight: 400; font-size: clamp(3rem, 11vw, 4.6rem); line-height: 1.25; padding-top: .1em;
+  background: none; -webkit-text-fill-color: currentColor; color: var(--primary);
+  text-shadow: 0 6px 30px rgba(245, 137, 10, .25);
+  animation: menuSign .7s cubic-bezier(.2, .8, .2, 1) both;
+}
+@keyframes menuSign { from { opacity: 0; transform: translateY(10px) scale(.97); letter-spacing: 2px; } }
+.hero__tagline { font-weight: 300; font-size: clamp(.95rem, 3vw, 1.1rem); color: var(--text-muted); }
+.hero__chip { font-weight: 500; background: transparent; border-color: var(--rule); backdrop-filter: none; }
+
+/* الأقسام: يافطة صغيرة فوق كل قسم */
+.cat-tab { font-weight: 500; background: var(--bg-2); border-color: var(--border); backdrop-filter: none; animation: none; transition: background .2s, color .2s, border-color .2s, transform .15s; }
+.cat-tab--on { background: var(--primary); color: #1A0E00; border-color: var(--primary); box-shadow: 0 6px 18px -8px rgba(245, 137, 10, .7); transform: none; }
+.cat-tab--on svg { color: #1A0E00; }
+.cat-tab:hover:not(.cat-tab--on) { color: var(--text); border-color: var(--rule); }
+
+.cat-section__hd { gap: 12px; margin-bottom: 6px; align-items: baseline; }
+.cat-badge {
+  padding: 0; background: none; clip-path: none; box-shadow: none; border-radius: 0; color: var(--text);
+  font-family: var(--display); font-weight: 400; font-size: clamp(1.7rem, 5vw, 2.1rem); line-height: 1.1; gap: 10px;
+}
+.cat-badge svg { color: var(--primary); width: 22px; height: 22px; transform: translateY(-2px); }
+.cat-divider { height: 0; background: none; border-top: 3px dotted var(--rule); border-radius: 0; transform: translateY(-6px); }
+.cat-count { background: none; border: 0; padding: 0; font-size: .8rem; color: var(--text-dim); font-weight: 500; }
+
+/* الأصناف: سطور منيو بدل كروت */
+.items-grid { gap: 0 28px; }
+.item-card {
+  background: none; border: 0; border-bottom: 1px dashed var(--rule); border-radius: 0;
+  backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; animation: none;
+  transition: background .18s;
+}
+.item-card::before { display: none; }
+.item-card:hover { transform: none; box-shadow: none; border-color: var(--rule); background: color-mix(in srgb, var(--primary) 5%, transparent); }
+.item-card__main { padding: 14px 2px; align-items: center; gap: 12px; }
+.item-card__photo { width: 64px; height: 64px; border-radius: 14px; border: 0; box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .6); }
+.item-card__name { display: flex; align-items: baseline; gap: 8px; font-size: 1rem; font-weight: 600; margin-bottom: 2px; }
+.item-card__name::after { content: ''; flex: 1; min-width: 18px; border-bottom: 2px dotted var(--rule); transform: translateY(-4px); }
+.item-card__desc { font-size: .78rem; font-weight: 300; }
+.size-preview-chip { background: none; border-color: var(--rule); font-weight: 500; }
+.item-card__side { align-self: stretch; justify-content: space-between; }
+.item-card__price, .item-card__price-range {
+  font-family: var(--display); font-weight: 400; font-size: 1.6rem; line-height: 1; letter-spacing: .2px;
+}
+.item-card__price-range { font-size: 1.35rem; }
+.item-card__price small, .item-card__price-range small { font-family: var(--font); font-size: .68rem; font-weight: 500; }
+.add-btn { background: var(--primary); color: #1A0E00; box-shadow: none; font-weight: 600; border-radius: 999px; padding: 6px 13px; }
+.add-btn--done { background: #2F9B57; color: #fff; }
+.qty-val { font-weight: 700; }
+
+/* العروض */
+.offers-section__title { font-family: var(--display); font-weight: 400; font-size: clamp(1.7rem, 5vw, 2.1rem); line-height: 1.1; }
+.offer-card { background: var(--bg-2); backdrop-filter: none; border-color: var(--border); }
+.offer-card__title { font-family: var(--display); font-weight: 400; font-size: 1.45rem; line-height: 1.15; }
+.offer-card__desc { font-weight: 300; }
+
+/* السلة: إيصال */
+.drawer__title { font-family: var(--display); font-weight: 400; font-size: 1.6rem; line-height: 1.1; }
+.drawer__total { border-top: 2px dashed var(--rule); }
+.drawer__total-num { font-family: var(--display); font-weight: 400; font-size: 2rem; line-height: 1; }
+.order-btn { background: var(--primary); color: #1A0E00; box-shadow: 0 10px 24px -12px rgba(245, 137, 10, .8); }
+.order-btn::before { display: none; }
+.fab__price { font-family: var(--display); font-weight: 400; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero__title { animation: none; }
+}
+@media (min-width: 780px) {
+  .items-grid { grid-template-columns: repeat(2, 1fr); gap: 0 44px; }
+}

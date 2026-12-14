@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, Plus, Trash2, X } from 'lucide-react';
 import { STATUS, money, pctChange } from './lib';
 import Select from './Select';
@@ -163,4 +163,27 @@ export function PinPad({ value, onChange, onSubmit, length = 8 }) {
       </div>
     </div>
   );
+}
+
+// رقم بيعد لحد قيمته (أول ما الأرقام توصل، ومع كل تغيير)
+export function CountUp({ value, format = (v) => v }) {
+  const [shown, setShown] = useState(0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (typeof value !== 'number') return undefined;
+    const start = from.current;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    let raf = 0;
+    const t0 = performance.now();
+    const d = start === 0 ? 900 : 550;
+    const tick = (t) => {
+      const k = reduce ? 1 : Math.min(1, (t - t0) / d);
+      const e = 1 - (1 - k) ** 3;
+      setShown(Math.round(start + (value - start) * e));
+      if (k < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(raf); from.current = value; };
+  }, [value]);
+  return typeof value === 'number' ? format(shown) : value;
 }

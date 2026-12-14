@@ -917,7 +917,7 @@ function ItemDetailModal({ item, category, onClose, onAdd }) {
 // Main Menu Page
 // ──────────────────────────────────────────────────────
 function MenuPage() {
-  const [theme, setTheme] = useState(BRAND_CONFIG.defaultTheme);
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('basla_menu_theme') || BRAND_CONFIG.defaultTheme; } catch { return BRAND_CONFIG.defaultTheme; } });
   const [cartOpen, setCartOpen] = useState(false);
   const [query, setQuery] = useState('');
   // آخر منيو محفوظ بيظهر على طول، والجديد بيتجاب من الشيت في الخلفية
@@ -935,7 +935,10 @@ function MenuPage() {
   // Premium Flying Particles State
   const [flyingParticles, setFlyingParticles] = useState([]);
 
-  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try { localStorage.setItem('basla_menu_theme', theme); } catch { /* وضع خاص */ }
+  }, [theme]);
 
   // Fetch dynamic categories/items from Google Sheet Apps Script API if configured
   useEffect(() => {

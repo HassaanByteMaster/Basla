@@ -6,7 +6,7 @@ import {
 import { BRAND_CONFIG } from './config';
 import {
   ALERTS_KEY, PAY_LABEL, PIN_KEY, SECTION_KEY, TAKEAWAY, THEME_KEY, callApi, linesFromOrder, linesTotal, loadSettings, local, makeCan,
-  makeLine, money, notify, nowIso, playChime, store, tableLabel, uid, unlockAudio,
+  makeLine, money, notify, nowIso, playChime, store, tableLabel, uid, unlockAudio, viewTransition,
 } from './assistant/lib';
 import { useBoot, useLive, useOnline, useOutbox, useRequest, useToast } from './assistant/hooks';
 import { printHtml, printOrder, shiftHtml } from './assistant/print';
@@ -191,9 +191,9 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
 
   const setStatus = async (orderId, status) => {
     const before = live.data?.active?.find((o) => o.id === orderId);
-    live.patchOrder(orderId, { status });
+    viewTransition(() => live.patchOrder(orderId, { status }));
     const r = await request({ action: 'assistantSetStatus', orderId, status });
-    if (!r.success) { if (!r.cancelled) showToast(r.error || 'محصلش التغيير', 'err'); if (before) live.patchOrder(orderId, { status: before.status }); }
+    if (!r.success) { if (!r.cancelled) showToast(r.error || 'محصلش التغيير', 'err'); if (before) viewTransition(() => live.patchOrder(orderId, { status: before.status })); }
     else if (r.refund) showToast(`الأوردر اتلغى ورجع ${money(r.refund.amount)} من الوردية`, 'warn', 5000);
     changed();
   };
