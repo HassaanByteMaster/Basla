@@ -156,23 +156,37 @@ export function useLive(pin, onAuthFail, onNewOrders) {
     ...d,
     active: d.active
       .map((o) => (o.id === id ? { ...o, ...changes } : o))
-      .filter((o) => ACTIVE_KEYS.includes(o.status)),
+      .filter((o) => ACTIVE_KEYS.includes(o.status) || (o.status === 'delivered' && o.paid === false)),
   })), []);
+  const patchShift = useCallback((shift) => setData((d) => d && ({ ...d, shift })), []);
 
-  return { data, error, loading, refresh, fresh, patchOrder, markSeen };
+  return { data, error, loading, refresh, fresh, patchOrder, patchShift, markSeen };
 }
 
-// طلب لمرة واحدة مع حالة التحميل والخطأ
-export function useRequest(pin, onAuthFail) {
-  return useCallback(async (payload) => {
+// طلب للسيرفر. لو محتاج موافقة المدير أو وردية مفتوحة، guard بيفتح النافذة المناسبة
+// ويعيد نفس الطلب بعدها لوحده، فكل الأزرار في اللوحة مش محتاجة تعرف حاجة عن الموافقات
+export function useRequest(pin, onAuthFail, guard) {
+  return useCallback(async function run(payload) {
+    let r;
     try {
-      const r = await callApi({ ...payload, pin });
-      if (r.code === 'AUTH') { onAuthFail(); return { error: 'الباسورد اتغير. ادخل تاني.' }; }
-      return r;
+      r = await callApi({ ...payload, pin });
     } catch (e) {
       return { error: netError(e), network: isNetworkFail(e) };
     }
-  }, [pin, onAuthFail]);
+    if (r.code === 'AUTH') { onAuthFail(); return { error: 'الباسورد اتغير. ادخل تاني.' }; }
+    const g = payload.noGuard ? null : guard?.current;
+    if (r.code === 'APPROVAL' && g?.approve) {
+      const approverPin = await g.approve(r);
+      if (!approverPin) return { error: 'اتلغت.', cancelled: true };
+      return run({ ...payload, approverPin });
+    }
+    if (r.code === 'NO_SHIFT' && g?.openShift) {
+      const ok = await g.openShift(r);
+      if (!ok) return { error: r.error, cancelled: true };
+      return run(payload);
+    }
+    return r;
+  }, [pin, onAuthFail, guard]);
 }
 
 // الأوردرات اللي اتسجلت والنت فاصل: بتتبعت لوحدها أول ما النت يرجع (نفس clientId، فمش بتتكرر)
@@ -188,7 +202,7 @@ export function useOutbox(request, onSent) {
     try {
       for (const it of outbox.all()) {
         if (it.status === 'failed') continue;
-        const r = await request({ action: 'assistantCreateOrder', clientId: it.clientId, table: it.table, note: it.note, lines: it.payload, customer: it.customer });
+        const r = await request({ action: 'assistantCreateOrder', clientId: it.clientId, table: it.table, note: it.note, lines: it.payload, customer: it.customer, pay: it.pay, noGuard: true });
         if (r.success) { outbox.remove(it.clientId); sentCb.current?.(r, it); }
         else if (r.network) break;
         else outbox.patch(it.clientId, { status: 'failed', error: r.error || 'السيرفر رفض الأوردر' });

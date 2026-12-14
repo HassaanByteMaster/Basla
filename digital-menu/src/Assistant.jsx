@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlarmClock, BarChart3, Bell, BellOff, ClipboardList, CloudOff, LayoutDashboard, Loader2, Lock, LogOut, Moon,
-  Settings2, ShoppingCart, Sparkles, Sun, Users, UtensilsCrossed,
+  AlarmClock, BarChart3, Bell, BellOff, ClipboardList, CloudOff, KeyRound, LayoutDashboard, Loader2, Lock, LogOut, Moon,
+  Settings2, ShieldCheck, ShoppingCart, Sparkles, Sun, Users, UtensilsCrossed,
 } from 'lucide-react';
 import { BRAND_CONFIG } from './config';
 import {
-  ALERTS_KEY, PIN_KEY, SECTION_KEY, THEME_KEY, callApi, linesFromOrder, linesTotal, loadSettings, local, makeLine, notify, nowIso,
-  playChime, store, tableLabel, uid, unlockAudio,
+  ALERTS_KEY, PAY_LABEL, PIN_KEY, SECTION_KEY, TAKEAWAY, THEME_KEY, callApi, linesFromOrder, linesTotal, loadSettings, local, makeCan,
+  makeLine, money, notify, nowIso, playChime, store, tableLabel, uid, unlockAudio,
 } from './assistant/lib';
 import { useBoot, useLive, useOnline, useOutbox, useRequest, useToast } from './assistant/hooks';
-import { printOrder } from './assistant/print';
+import { printHtml, printOrder, shiftHtml } from './assistant/print';
+import { ApprovalModal, MyPinForm, OpenShiftModal, PayModal, ShiftChip, ShiftDrawer } from './assistant/Money';
+import Admin from './assistant/Admin';
 import { CustomerDrawer, CustomersPage } from './assistant/Customer';
 import { OutboxDrawer, SettingsDrawer } from './assistant/Device';
 import BriefCard from './assistant/Brief';
@@ -22,12 +24,13 @@ import Chat from './assistant/Chat';
 import './Assistant.css';
 
 const SECTIONS = [
-  { key: 'live', label: 'اللايف', title: 'الطلبات الشغالة', icon: LayoutDashboard, role: 'cashier' },
-  { key: 'pos', label: 'الكاشير', title: 'أوردر جديد', icon: ShoppingCart, role: 'cashier' },
-  { key: 'orders', label: 'الطلبات', title: 'كل الطلبات', icon: ClipboardList, role: 'cashier' },
-  { key: 'customers', label: 'العملاء', title: 'العملاء', icon: Users, role: 'cashier' },
-  { key: 'menu', label: 'المنيو', title: 'إدارة المنيو', icon: UtensilsCrossed, role: 'owner' },
-  { key: 'reports', label: 'التقارير', title: 'التقارير والأرقام', icon: BarChart3, role: 'owner' },
+  { key: 'live', label: 'اللايف', title: 'الطلبات الشغالة', icon: LayoutDashboard, show: (can) => can('live') },
+  { key: 'pos', label: 'الكاشير', title: 'أوردر جديد', icon: ShoppingCart, show: (can) => can('orders.create') },
+  { key: 'orders', label: 'الطلبات', title: 'كل الطلبات', icon: ClipboardList, show: (can) => can('orders.view') },
+  { key: 'customers', label: 'العملاء', title: 'العملاء', icon: Users, show: (can) => can('customers.view') },
+  { key: 'menu', label: 'المنيو', title: 'إدارة المنيو', icon: UtensilsCrossed, show: (can) => can('menu.edit') || can('menu.availability') },
+  { key: 'reports', label: 'التقارير', title: 'التقارير والأرقام', icon: BarChart3, show: (can) => can('reports.view') },
+  { key: 'admin', label: 'الإدارة', title: 'الفريق والورديات والسجل', icon: ShieldCheck, show: (can) => can('staff.manage') || can('shifts.all') || can('audit.view') },
 ];
 
 function useMedia(query) {
@@ -74,7 +77,7 @@ function Login({ onDone, theme }) {
         <button className="ax-btn ax-btn--primary ax-btn--block ax-btn--xl" disabled={busy || !pin}>
           {busy ? <Loader2 size={18} className="ax-spin" /> : 'دخول'}
         </button>
-        <small className="ax-login__foot">باسورد صاحب المطعم بيفتح كل حاجة، وباسورد الكاشير بيفتح الكاشير والطلبات بس.</small>
+        <small className="ax-login__foot">كل موظف بالباسورد بتاعه، واللوحة بتفتح على قد صلاحياته.</small>
       </form>
     </div>
   );
@@ -82,11 +85,12 @@ function Login({ onDone, theme }) {
 
 function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   const { boot, setBoot, refresh: refreshBoot, menuByName } = useBoot(pin, initialBoot, logout);
-  const role = boot?.role;
-  const owner = role === 'owner';
-  const sections = SECTIONS.filter((s) => s.role === 'cashier' || owner);
+  const can = useMemo(() => makeCan(boot), [boot]);
+  const sections = SECTIONS.filter((s) => s.show(can));
   const [section, setSectionRaw] = useState(() => local.get(SECTION_KEY) || '');
-  const current = sections.find((s) => s.key === section) || sections.find((s) => s.key === (owner ? 'live' : 'pos'));
+  // المطبخ بيفتح على اللايف، والكاشير على الكاشير، والباقي على اللايف
+  const home = can('orders.create') && !can('reports.view') && !can('shifts.all') ? 'pos' : 'live';
+  const current = sections.find((s) => s.key === section) || sections.find((s) => s.key === home) || sections[0];
   const setSection = (k) => { setSectionRaw(k); local.set(SECTION_KEY, k); };
 
   const docked = useMedia('(min-width: 1360px)');
@@ -100,7 +104,18 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   const [customerPhone, setCustomerPhone] = useState(null);
   const [draft, setDraft] = useState(null);
   const [toast, showToast] = useToast();
-  const request = useRequest(pin, logout);
+  // الموافقات والوردية: أي طلب محتاجهم بيفتح النافذة ويستنى، وبعدين يكمّل لوحده
+  const [approval, setApproval] = useState(null);
+  const [shiftAsk, setShiftAsk] = useState(null);
+  const [guard] = useState(() => ({
+    current: {
+      approve: (info) => new Promise((resolve) => setApproval({ info, resolve })),
+      openShift: (info) => new Promise((resolve) => setShiftAsk({ reason: info.error, resolve })),
+    },
+  }));
+  const request = useRequest(pin, logout, guard);
+  const [paying, setPaying] = useState(null);
+  const [shiftPanel, setShiftPanel] = useState(null);
   const online = useOnline();
 
   const doPrint = useCallback((order, kind, tag) => printOrder(order, kind, {
@@ -110,7 +125,7 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   const onNewOrders = useCallback((list) => {
     if (alertsOn) {
       playChime();
-      notify(list.length > 1 ? `${list.length} أوردرات جديدة` : `أوردر جديد #${list[0].id}`, list.map((o) => `${tableLabel(o.table)} · ${o.total} ج.م`).join('\n'));
+      notify(list.length > 1 ? `${list.length} أوردرات جديدة` : `أوردر جديد #${list[0].id}`, list.map((o) => `${tableLabel(o.table)}${o.total != null ? ` · ${o.total} ج.م` : ''}`).join('\n'));
     }
     showToast(list.length > 1 ? `${list.length} أوردرات جديدة وصلت` : `أوردر جديد #${list[0].id} · ${tableLabel(list[0].table)}`, 'new', 4500);
     // الأوردرات اللي جاية من منيو الـ QR بس
@@ -120,6 +135,8 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   }, [alertsOn, showToast, settings.autoKitchenIncoming, doPrint]);
 
   const live = useLive(pin, logout, onNewOrders);
+  const shift = live.data && 'shift' in live.data ? live.data.shift : boot?.shift || null;
+  const setShift = (s) => { live.patchShift(s); setBoot((b) => (b ? { ...b, shift: s } : b)); };
   const lateCount = live.data?.alerts?.length || 0;
   const newCount = (live.data?.active || []).filter((o) => o.status === 'new').length;
 
@@ -150,7 +167,7 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setChatOpen((o) => !o); }
-      if (e.altKey && /^[1-6]$/.test(e.key)) {
+      if (e.altKey && /^[1-7]$/.test(e.key)) {
         const s = sections[Number(e.key) - 1];
         if (s) { e.preventDefault(); setSection(s.key); }
       }
@@ -173,11 +190,36 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   const changed = () => { live.refresh(); setOrdersVersion((v) => v + 1); };
 
   const setStatus = async (orderId, status) => {
+    const before = live.data?.active?.find((o) => o.id === orderId);
     live.patchOrder(orderId, { status });
     const r = await request({ action: 'assistantSetStatus', orderId, status });
-    if (!r.success) showToast(r.error || 'محصلش التغيير', 'err');
+    if (!r.success) { if (!r.cancelled) showToast(r.error || 'محصلش التغيير', 'err'); if (before) live.patchOrder(orderId, { status: before.status }); }
+    else if (r.refund) showToast(`الأوردر اتلغى ورجع ${money(r.refund.amount)} من الوردية`, 'warn', 5000);
     changed();
   };
+
+  // التحصيل: لو صالة، بنجمع أوردرات نفس الطاولة اللي لسه متدفعتش
+  const payFor = (order) => {
+    const unpaid = (live.data?.active || []).filter((o) => o.paid === false && !o.refunded && o.table === order.table && o.id !== order.id);
+    const same = order.table === TAKEAWAY ? [] : unpaid;
+    const together = same.filter((o) => o.status === 'delivered' || order.status === 'delivered');
+    setPaying({ orders: [order, ...together], related: same.filter((o) => !together.includes(o)) });
+    setEditing(null);
+  };
+  const onPaid = (r, print) => {
+    setPaying(null);
+    if (r.shift) setShift(r.shift);
+    showToast(`اتحصّل ${money(r.total)} ${PAY_LABEL[r.method] || ''}${r.change > 0 ? ` · الباقي ${money(r.change)}` : ''}`, 'ok', 6000);
+    if (print && r.orders?.length) {
+      const first = r.orders[0];
+      const merged = r.orders.length === 1 ? first : {
+        ...first, id: r.orders.map((o) => o.id).join('+'), lines: r.orders.flatMap((o) => o.lines), note: '', total: r.total,
+      };
+      doPrint(merged, 'receipt', `مدفوع · ${PAY_LABEL[r.method] || ''}`);
+    }
+    changed();
+  };
+  const printShift = (s) => printHtml(shiftHtml(s, { paper: settings.paper }));
 
   const autoPrint = (order, tag) => {
     if (order && settings.autoPrintCashier !== 'none') doPrint(order, settings.autoPrintCashier, tag);
@@ -185,8 +227,12 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
 
   const onCreated = (r) => {
     live.markSeen(r.orderId);
-    showToast(`أوردر ${r.orderId} اتبعت للمطبخ · ${tableLabel(r.table)}`);
-    autoPrint(r.order);
+    const p = r.payment;
+    if (p?.shift) setShift(p.shift);
+    showToast(p
+      ? `أوردر ${r.orderId} اتحصّل ${money(p.total)}${p.change > 0 ? ` · الباقي ${money(p.change)}` : ''}`
+      : `أوردر ${r.orderId} اتبعت للمطبخ · ${tableLabel(r.table)}`, 'ok', p?.change > 0 ? 7000 : 3500);
+    autoPrint(r.order || r.payment?.orders?.[0]);
     changed();
   };
 
@@ -243,7 +289,8 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
     refreshBoot();
   };
 
-  const ask = (text) => { setChatOpen(true); setSeed({ text, id: Date.now() }); };
+  const ask = can('chat') ? (text) => { setChatOpen(true); setSeed({ text, id: Date.now() }); } : undefined;
+  const chatOn = can('chat');
   const chatContext = editing ? `أوردر #${editing.id} مفتوح للتعديل` : current ? `قسم ${current.label}` : '';
 
   if (!boot) {
@@ -251,11 +298,12 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
   }
 
   const Section = current.key;
+  const moneyRole = can('revenue.view') ? 'owner' : 'cashier';
   const connection = !online || live.error ? 'off' : live.data ? 'on' : 'wait';
   const failedBox = box.items.filter((x) => x.status === 'failed').length;
 
   return (
-    <div className={`ax-root ax-shell${chatOpen && docked ? ' has-dock' : ''}${current.key === 'pos' ? ' is-pos' : ''}`} data-theme={theme}>
+    <div className={`ax-root ax-shell${chatOpen && docked && chatOn ? ' has-dock' : ''}${current.key === 'pos' ? ' is-pos' : ''}${sections.length === 1 ? ' is-single' : ''}`} data-theme={theme}>
       <nav className="ax-rail" aria-label="الأقسام">
         <img src={BRAND_CONFIG.logo} alt={BRAND_CONFIG.name} className="ax-rail__logo" />
         {sections.map((s, i) => {
@@ -268,9 +316,11 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
             </button>
           );
         })}
-        <button className={`ax-rail__btn ax-rail__ai${chatOpen ? ' on' : ''}`} onClick={() => setChatOpen(!chatOpen)} title="المساعد (Ctrl+K)">
-          <Sparkles size={21} /><span>المساعد</span>
-        </button>
+        {chatOn && (
+          <button className={`ax-rail__btn ax-rail__ai${chatOpen ? ' on' : ''}`} onClick={() => setChatOpen(!chatOpen)} title="المساعد (Ctrl+K)">
+            <Sparkles size={21} /><span>المساعد</span>
+          </button>
+        )}
       </nav>
 
       <div className="ax-main">
@@ -279,7 +329,7 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
             <h1>{current.title}</h1>
             <span className={`ax-conn is-${connection}`} title={live.error || ''}>
               <i />{!online ? 'مفيش نت' : connection === 'off' ? 'مش متوصل' : connection === 'on' ? 'متوصل بالشيت' : 'بيتصل…'}
-              <em>· {owner ? 'صاحب المطعم' : 'الكاشير'}</em>
+              <em>· {boot.user?.name && !boot.user.legacy ? `${boot.user.name} (${boot.user.roleLabel})` : boot.user?.roleLabel || (boot.role === 'owner' ? 'صاحب المطعم' : 'الكاشير')}</em>
             </span>
           </div>
           {box.items.length > 0 && (
@@ -292,6 +342,7 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
               <AlarmClock size={16} /> <b>{lateCount}</b><span>{lateCount === 1 ? 'أوردر متأخر' : 'أوردرات متأخرة'}</span>
             </button>
           )}
+          {can('shifts.own') && (shift?.open || !can('staff.manage')) && <ShiftChip shift={shift} onClick={() => (shift?.open ? setShiftPanel(shift) : setShiftAsk({ resolve: () => {} }))} />}
           <div className="ax-top__tools">
             <button className={`ax-icon${alertsOn ? ' is-on' : ''}`} onClick={toggleAlerts} title={alertsOn ? 'اقفل رنة الأوردرات' : 'شغّل رنة وإشعار الأوردرات الجديدة'}>
               {alertsOn ? <Bell size={18} /> : <BellOff size={18} />}
@@ -305,53 +356,59 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
         </header>
 
         <main className="ax-content">
-          {!boot.fromCache && (boot.version || 0) < 4.1 && (
+          {!boot.fromCache && (boot.version || 0) < 5 && (
             <div className="ax-banner ax-banner--err ax-banner--page">
-              السيرفر لسه شغال بنسخة قديمة{boot.version ? ` (${boot.version})` : ''}، فالعملاء والطباعة والملخص مش هيشتغلوا.
+              السيرفر لسه شغال بنسخة قديمة{boot.version ? ` (${boot.version})` : ''}، فالموظفين والورديات والتحصيل والسجل مش هيشتغلوا.
               حط الملفين الجداد (google-apps-script.js و assistant.gs) في Apps Script، وشغّل authorizeAssistant،
               وبعدين Deploy ← Manage deployments ← ✏️ على «AI Assistant» ← New version.
             </div>
           )}
           {Section === 'live' && (
             <LiveBoard
-              live={live} role={role} onStatus={setStatus} onEdit={setEditing} onPrint={doPrint}
-              brief={owner ? <BriefCard request={request} onReports={() => setSection('reports')} onAsk={ask} /> : null}
+              live={live} can={can} onStatus={setStatus} onEdit={setEditing} onPrint={doPrint} onPay={payFor}
+              brief={can('reports.view') ? <BriefCard request={request} onReports={() => setSection('reports')} onAsk={ask} /> : null}
             />
           )}
           {Section === 'pos' && (
             <Cashier
               key={draft?.id || 'pos'} draft={draft} boot={boot} menuByName={menuByName} request={request}
-              onCreated={onCreated} onQueued={onQueued} onTogglePin={owner ? togglePin : undefined}
+              onCreated={onCreated} onQueued={onQueued} onTogglePin={can('menu.edit') ? togglePin : undefined} canPay={can('orders.pay')}
             />
           )}
           {Section === 'orders' && <Orders request={request} onEdit={setEditing} version={ordersVersion} />}
-          {Section === 'customers' && <CustomersPage request={request} role={role} onOpen={setCustomerPhone} version={ordersVersion} />}
-          {Section === 'menu' && owner && <MenuManager boot={boot} request={request} onItemSaved={onItemSaved} onTogglePin={togglePin} toast={showToast} />}
-          {Section === 'reports' && owner && <Reports request={request} onAsk={ask} />}
+          {Section === 'customers' && <CustomersPage request={request} role={moneyRole} onOpen={setCustomerPhone} version={ordersVersion} />}
+          {Section === 'menu' && (
+            <MenuManager
+              boot={boot} request={request} onItemSaved={onItemSaved} onTogglePin={can('menu.edit') ? togglePin : undefined}
+              toast={showToast} limited={!can('menu.edit')}
+            />
+          )}
+          {Section === 'reports' && <Reports request={request} onAsk={ask} />}
+          {Section === 'admin' && <Admin can={can} request={request} me={boot.user} toast={showToast} onPrintShift={printShift} />}
         </main>
       </div>
 
-      {!chatOpen && (
+      {chatOn && !chatOpen && (
         <button className="ax-fab" onClick={() => setChatOpen(true)} title="المساعد (Ctrl+K)">
           <Sparkles size={20} /> <span>المساعد</span>
         </button>
       )}
 
-      <Chat
-        pin={pin} role={role} open={chatOpen} docked={docked} onClose={() => setChatOpen(false)}
+      {chatOn && <Chat
+        pin={pin} request={request} advanced={can('reports.view')} open={chatOpen} docked={docked} onClose={() => setChatOpen(false)}
         context={chatContext} seed={seed} onAuthFail={logout} toast={showToast}
         onDone={(r) => {
           if (r.kind === 'order') { live.markSeen(r.orderId); autoPrint(r.order); }
           changed();
           if (r.kind === 'menu') onItemSaved(r.item);
         }}
-        onOpenReports={owner ? () => { setSection('reports'); if (!docked) setChatOpen(false); } : undefined}
-      />
-      {chatOpen && !docked && <div className="ax-chat-scrim" onClick={() => setChatOpen(false)} />}
+        onOpenReports={can('reports.view') ? () => { setSection('reports'); if (!docked) setChatOpen(false); } : undefined}
+      />}
+      {chatOn && chatOpen && !docked && <div className="ax-chat-scrim" onClick={() => setChatOpen(false)} />}
 
       {customerPhone && (
         <CustomerDrawer
-          key={customerPhone} phone={customerPhone} request={request} role={role} onClose={() => setCustomerPhone(null)}
+          key={customerPhone} phone={customerPhone} request={request} role={moneyRole} onClose={() => setCustomerPhone(null)}
           onOrder={setEditing} onNewOrder={newOrderFor} onChanged={changed}
         />
       )}
@@ -359,9 +416,13 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
       {editing && (
         <OrderEditor
           key={editing.id} order={editing} boot={boot} menuByName={menuByName} request={request} onPrint={doPrint}
-          onTogglePin={owner ? togglePin : undefined}
+          onTogglePin={can('menu.edit') ? togglePin : undefined} can={can} onPay={payFor}
           onClose={() => setEditing(null)}
-          onSaved={(o) => { setEditing(null); showToast(`أوردر ${o.id} اتعدّل`); changed(); }}
+          onSaved={(o, r) => {
+            setEditing(null);
+            showToast(r?.refund ? `أوردر ${o.id} اتلغى ورجع ${money(r.refund.amount)} من الوردية` : `أوردر ${o.id} اتعدّل`, r?.refund ? 'warn' : 'ok');
+            changed();
+          }}
         />
       )}
 
@@ -369,6 +430,13 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
         <SettingsDrawer
           settings={settings} setSettings={setSettings} alertsOn={alertsOn} toggleAlerts={toggleAlerts}
           onTestPrint={testPrint} onClose={() => setPanel(null)}
+          account={(
+            <section>
+              <h4><KeyRound size={16} /> حسابي</h4>
+              <p className="ax-settings__hint">{boot.user?.name} · {boot.user?.roleLabel}</p>
+              <MyPinForm request={request} user={boot.user} />
+            </section>
+          )}
         />
       )}
       {panel === 'outbox' && (
@@ -376,6 +444,28 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
           items={box.items} online={online} onRetry={box.retry} onRemove={box.remove} onFlush={box.flush}
           onPrint={(it) => doPrint(asOrder(it), 'kitchen', 'أوفلاين')} onClose={() => setPanel(null)}
         />
+      )}
+
+      {paying && (
+        <PayModal
+          orders={paying.orders} related={paying.related} request={request} canDiscount
+          printReceipt={settings.autoPrintCashier !== 'none'} onDone={onPaid} onClose={() => setPaying(null)}
+        />
+      )}
+      {shiftPanel && (
+        <ShiftDrawer
+          shift={shift?.open ? shift : shiftPanel} request={request} onClose={() => setShiftPanel(null)} onPrint={printShift}
+          onChange={(s) => setShift(s.open ? s : null)}
+        />
+      )}
+      {shiftAsk && (
+        <OpenShiftModal
+          request={request} reason={shiftAsk.reason}
+          onDone={(s) => { if (s) { setShift(s); showToast(`وردية ${s.id} اتفتحت`); } shiftAsk.resolve(!!s); setShiftAsk(null); }}
+        />
+      )}
+      {approval && (
+        <ApprovalModal key={JSON.stringify(approval.info)} info={approval.info} onDone={(p) => { approval.resolve(p); setApproval(null); }} />
       )}
 
       {toast && <div key={toast.id} className={`ax-toast ax-toast--${toast.tone}`} role="status">{toast.text}</div>}

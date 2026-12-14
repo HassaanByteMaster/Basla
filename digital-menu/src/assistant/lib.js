@@ -21,6 +21,29 @@ export const STATUS = {
   cancelled: { label: 'ملغي', tone: 'muted' },
 };
 export const STATUS_KEYS = ['new', 'preparing', 'ready', 'delivered', 'cancelled'];
+export const PAY_LABEL = { cash: 'كاش', vf: 'فودافون كاش', instapay: 'إنستاباي', card: 'فيزا' };
+export const PAY_KEYS = ['cash', 'vf', 'instapay', 'card'];
+
+// الصلاحيات جاية من السيرفر. لو السيرفر قديم (من غير perms) بنرجع للأدوار القديمة
+const LEGACY_PERMS = {
+  owner: null,
+  cashier: ['app', 'chat', 'live', 'print', 'orders.view', 'orders.create', 'orders.edit', 'orders.status', 'orders.cancel', 'prices.view', 'customers.view'],
+};
+export function makeCan(boot) {
+  if (!boot) return () => false;
+  if (boot.perms) {
+    const set = new Set(boot.perms);
+    return (p) => set.has(p);
+  }
+  const legacy = LEGACY_PERMS[boot.role];
+  return (p) => (legacy === null ? true : !!legacy?.includes(p));
+}
+export function hoursText(min) {
+  if (!min || min < 60) return `${min || 0} د`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h}س ${m}د` : `${h} ساعة`;
+}
 export const ACTIVE_KEYS = ['new', 'preparing', 'ready'];
 export const TAKEAWAY = 'تيك أواي';
 

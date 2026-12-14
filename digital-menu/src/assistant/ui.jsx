@@ -119,3 +119,48 @@ export function Thumb({ src, name, size = 44 }) {
     </span>
   );
 }
+
+// نافذة في النص (للموافقات والدفع والوردية)
+export function Modal({ title, sub, icon, onClose, children, footer, wide }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="ax-sheet-wrap ax-modal-wrap" onClick={onClose}>
+      <div className={`ax-sheet ax-modal${wide ? ' ax-modal--wide' : ''}`} role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+        <header>
+          {icon && <span className="ax-modal__icon">{icon}</span>}
+          <div><b>{title}</b>{sub && <span>{sub}</span>}</div>
+          <button className="ax-icon ax-icon--sm" onClick={onClose} aria-label="اقفل"><X size={16} /></button>
+        </header>
+        <div className="ax-modal__body">{children}</div>
+        {footer && <footer className="ax-modal__foot">{footer}</footer>}
+      </div>
+    </div>
+  );
+}
+
+// لوحة أرقام كبيرة للباسورد (أسهل على التابلت من الكيبورد)
+export function PinPad({ value, onChange, onSubmit, length = 8 }) {
+  const press = (k) => {
+    if (k === 'del') onChange(value.slice(0, -1));
+    else if (k === 'ok') onSubmit?.();
+    else if (value.length < length) onChange(value + k);
+  };
+  return (
+    <div className="ax-pinpad">
+      <div className="ax-pinpad__dots" aria-live="polite">
+        {Array.from({ length: Math.max(4, value.length) }).map((_, i) => <i key={i} className={i < value.length ? 'on' : ''} />)}
+      </div>
+      <div className="ax-pinpad__keys">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'].map((k) => (
+          <button key={k} type="button" className={`k-${k}`} onClick={() => press(k)} disabled={k === 'ok' && value.length < 4}>
+            {k === 'del' ? '⌫' : k === 'ok' ? '✓' : k}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

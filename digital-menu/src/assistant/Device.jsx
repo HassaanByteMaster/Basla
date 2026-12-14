@@ -3,7 +3,7 @@ import { SETTINGS_KEY, itemLabel, local, money, tableLabel } from './lib';
 import { Drawer, Seg } from './ui';
 
 // إعدادات الجهاز ده بس (كل جهاز ليه طابعته وتنبيهاته)
-export function SettingsDrawer({ settings, setSettings, alertsOn, toggleAlerts, onTestPrint, onClose }) {
+export function SettingsDrawer({ settings, setSettings, alertsOn, toggleAlerts, onTestPrint, onClose, account }) {
   const set = (k, v) => {
     const next = { ...settings, [k]: v };
     setSettings(next);
@@ -48,6 +48,7 @@ export function SettingsDrawer({ settings, setSettings, alertsOn, toggleAlerts, 
             اعمل اختصار لكروم واكتب في آخر الـ Target <code dir="ltr">--kiosk-printing</code>، وخلّي الطابعة الحرارية هي الافتراضية.
           </p>
         </section>
+        {account}
       </div>
     </Drawer>
   );

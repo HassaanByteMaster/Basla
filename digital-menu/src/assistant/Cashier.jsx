@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
-import { ChevronUp, Loader2, MessageSquareText, ReceiptText, Send, ShoppingBag, Trash2 } from 'lucide-react';
+import { ChevronUp, Clock3, Loader2, MessageSquareText, ReceiptText, Send, ShoppingBag, Trash2, Wallet } from 'lucide-react';
 import { TAKEAWAY, addLine, linesFromOrder, linesPayload, linesTotal, makeLine, money, outbox, uid } from './lib';
 import { Catalog } from './Picker';
 import { CustomerBox } from './Customer';
 import { Empty, LineList } from './ui';
+import { TicketPay } from './Money';
 
 const fresh = (draft) => ({
   lines: draft?.lines || [],
@@ -11,9 +12,10 @@ const fresh = (draft) => ({
   note: '',
   customer: draft?.customer || { name: '', phone: '' },
   clientId: uid(),
+  pay: { method: 'cash', tendered: '', later: false },
 });
 
-export default function Cashier({ boot, menuByName, request, onCreated, onQueued, onTogglePin, draft }) {
+export default function Cashier({ boot, menuByName, request, onCreated, onQueued, onTogglePin, draft, canPay }) {
   const [t, setT] = useState(() => fresh(draft));
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState('');
@@ -24,6 +26,9 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
   const count = t.lines.reduce((s, l) => s + l.qty, 0);
   const total = linesTotal(t.lines);
   const takeaway = t.table === TAKEAWAY;
+  // تيك أواي بيدفع وهو بيطلب، والصالة بتدفع لما تقفل
+  const payNow = canPay && takeaway && !t.pay.later;
+  const shortCash = payNow && t.pay.method === 'cash' && t.pay.tendered !== '' && Number(t.pay.tendered) < total;
 
   const add = (item, option, qty) => {
     setT((x) => ({ ...x, lines: addLine(x.lines, makeLine(item, option, qty)) }));
@@ -45,10 +50,12 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
       setTimeout(() => tableRef.current?.focus(), 50);
       return;
     }
+    if (shortCash) { setErr('المبلغ المدفوع أقل من الإجمالي.'); return; }
     setSending(true); setErr('');
     const payload = linesPayload(t.lines);
     const customer = t.customer.phone || t.customer.name ? t.customer : undefined;
-    const r = await request({ action: 'assistantCreateOrder', clientId: t.clientId, table: t.table, note: t.note, lines: payload, customer });
+    const pay = payNow ? { method: t.pay.method, tendered: Number(t.pay.tendered) || undefined } : undefined;
+    const r = await request({ action: 'assistantCreateOrder', clientId: t.clientId, table: t.table, note: t.note, lines: payload, customer, pay });
     setSending(false);
     if (r.success) {
       onCreated(r);
@@ -56,11 +63,11 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
       // النت فاصل: الأوردر بيتحفظ على الجهاز ويتبعت لوحده بعدين بنفس clientId
       onQueued({
         clientId: t.clientId, localNo: outbox.nextNo(), status: 'pending',
-        table: t.table, note: t.note, customer, payload,
+        table: t.table, note: t.note, customer, payload, pay,
         lines: t.lines.map((l) => ({ name: l.name, size: l.size, qty: l.qty, category: l.category })), total,
       });
     } else {
-      setErr(r.error || 'محصلش التسجيل. جرّب تاني.');
+      if (!r.cancelled) setErr(r.error || 'محصلش التسجيل. جرّب تاني.');
       return;
     }
     setT(fresh());
@@ -120,11 +127,25 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
             <input placeholder="ملاحظة للمطبخ (اختياري)" value={t.note} onChange={(e) => setT({ ...t, note: e.target.value })} />
           </label>
 
+          <div className="ax-tk__total"><span>الإجمالي · {count} صنف</span><b>{money(total)}</b></div>
+
+          {canPay && takeaway && t.lines.length > 0 && (
+            <div className="ax-tk__pay">
+              <div className="ax-tk__payhead">
+                <span><Wallet size={15} /> الدفع</span>
+                <button className={`ax-chip${t.pay.later ? ' on' : ''}`} onClick={() => setT({ ...t, pay: { ...t.pay, later: !t.pay.later } })}>
+                  <Clock3 size={13} /> هيدفع بعدين
+                </button>
+              </div>
+              {!t.pay.later && <TicketPay total={total} pay={t.pay} onChange={(pay) => { setT({ ...t, pay }); setErr(''); }} />}
+            </div>
+          )}
+
           {err && <div className="ax-banner ax-banner--err">{err}</div>}
 
-          <div className="ax-tk__total"><span>الإجمالي · {count} صنف</span><b>{money(total)}</b></div>
           <button className="ax-btn ax-btn--primary ax-btn--xl" onClick={send} disabled={!t.lines.length || sending}>
-            {sending ? <Loader2 size={20} className="ax-spin" /> : <Send size={19} />} ابعت للمطبخ
+            {sending ? <Loader2 size={20} className="ax-spin" /> : payNow ? <Wallet size={19} /> : <Send size={19} />}
+            {payNow ? `حصّل ${money(total)} وابعت` : 'ابعت للمطبخ'}
           </button>
         </div>
       </aside>

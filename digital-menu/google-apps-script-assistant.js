@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════
- *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v4.1
+ *  🧅  بصلة مصر — لوحة التشغيل والمساعد الذكي (Gemini)  v5
  * ═══════════════════════════════════════════════════════════
  *  انسخ الملف ده كملف (assistant.gs) في نفس مشروع Apps Script
  *  بتاع google-apps-script.js. بيستخدم SH و CAT_MAP و _serveMenu و _json.
@@ -8,8 +8,8 @@
  *  الإعداد (مرة واحدة):
  *    Project Settings ← Script Properties ← ضيف:
  *      GEMINI_API_KEY   = مفتاح Gemini من aistudio.google.com
- *      ASSISTANT_PIN    = باسورد صاحب المطعم (كل الصلاحيات)
- *      CASHIER_PIN      = (اختياري) باسورد الكاشير: لايف، وكاشير، وطلبات بس
+ *      ASSISTANT_PIN    = باسورد صاحب المطعم (كل الصلاحيات، وبيفضل شغال دايماً حتى لو حسابات الفريق اتلخبطت)
+ *      CASHIER_PIN      = (اختياري) باسورد كاشير قديم. الأحسن تعمل حساب لكل موظف من قسم «الفريق» في اللوحة
  *      GEMINI_MODEL     = (اختياري) اسم الموديل، الافتراضي تحت
  *    شغّل authorizeAssistant مرة من المحرر ووافق على الصلاحيات (Gemini و Drive للصور والإيميل للملخص)
  *    (اختياري) شغّل setupDailyBrief مرة عشان يوصلك ملخص امبارح على الإيميل كل يوم الصبح
@@ -40,14 +40,18 @@ var AI = {
   POPULAR_COUNT: 12,
   HIDDEN: '✗ مخفي',
   SHOWN: '✓ متوفر',
-  ORDER_COLS: 11,          // A..H زي ما هي + I اسم العميل + J موبايل العميل + K المصدر
+  ORDER_COLS: 15,          // A..H زي ما هي + I اسم العميل + J موبايل + K المصدر + L الخصم + M الدفع + N طريقة الدفع + O الوردية
   QR_MAX_PER_TABLE: 6,     // أقصى عدد أوردرات من منيو الزبون لنفس الطاولة في 10 دقايق
   QR_WINDOW_SEC: 600,
   CUSTOMERS_SHEET: '👥 العملاء',
   MAX_IMAGE_B64: 6 * 1024 * 1024,
   IMG_FOLDER_NAME: 'صور منيو بصلة مصر',
   BRIEF_HOUR: 9,
-  VERSION: 4.1,
+  VERSION: 5,
+  STAFF_SHEET: '👤 الفريق',
+  AUDIT_SHEET: '📜 السجل',
+  SHIFTS_SHEET: '💰 الورديات',
+  PAYMENTS_SHEET: '💳 المدفوعات',
   LIVE_CACHE_SEC: 5,
   CUSTOMER_SYNC_SEC: 120,
 };
@@ -70,7 +74,7 @@ function _aiTz() { return _aiMemo('tz', function() { return Session.getScriptTim
 function _aiDirty(customers) {
   _AI_MEMO = {};
   var cache = CacheService.getScriptCache();
-  cache.removeAll(['ai_live_owner', 'ai_live_cashier', 'ai_cstats']);
+  cache.removeAll(['ai_live_owner', 'ai_live_manager', 'ai_live_cashier', 'ai_live_kitchen', 'ai_cstats']);
   if (customers) cache.put('ai_csync', '1', 21600);
 }
 
@@ -105,40 +109,76 @@ function authorizeAssistant() {
 
 // ───────────────────────── نقطة الدخول ─────────────────────────
 // كل action ليه أقل دور مسموح بيه
+// كل action وصلاحيتها. lock = بيتنفذ جوه قفل عشان طلبين في نفس اللحظة ميكتبوش فوق بعض
 var AI_ROUTES = {
-  assistantLogin:        { role: 'cashier', fn: function(ss, p, who) { return _aiBootstrap(ss, who); } },
-  assistantBootstrap:    { role: 'cashier', fn: function(ss, p, who) { return _aiBootstrap(ss, who); } },
-  assistantChat:         { role: 'cashier', fn: function(ss, p, who) { return _aiChat(ss, p, who); } },
-  assistantConfirm:      { role: 'cashier', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
-  assistantConfirmOrder: { role: 'cashier', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
-  assistantLive:         { role: 'cashier', fn: function(ss, p, who) { return _aiLive(ss, who); } },
-  assistantSetStatus:    { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiWriteStatus(ss, p.orderId, p.status); }); } },
-  assistantCreateOrder:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiCreateOrderDirect(ss, p); }); } },
-  assistantOrders:       { role: 'cashier', fn: function(ss, p, who) { return _aiOrdersList(ss, p.filters || {}, who); } },
-  assistantOrderUpdate:  { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiUpdateOrder(ss, p.orderId, p.changes || {}); }); } },
-  assistantMenuSave:     { role: 'owner',   fn: function(ss, p) { return _aiLocked(function() { return _aiMenuSave(ss, p.item || {}); }); } },
-  assistantPins:         { role: 'owner',   fn: function(ss, p) { return _aiSavePins(p.pins); } },
-  assistantDashboard:    { role: 'owner',   fn: function(ss, p) { return _aiDashboard(ss, p.range || {}); } },
-  assistantAnalyze:      { role: 'owner',   fn: function(ss, p) { return _aiAnalyze(ss, p.query || {}); } },
-  assistantCustomer:     { role: 'cashier', fn: function(ss, p, who) { return _aiCustomerLookup(ss, p.phone, who); } },
-  assistantCustomers:    { role: 'cashier', fn: function(ss, p, who) { return _aiCustomersList(ss, p.filters || {}, who); } },
-  assistantCustomerNote: { role: 'cashier', fn: function(ss, p) { return _aiLocked(function() { return _aiCustomerNote(ss, p.phone, p.note); }); } },
-  assistantBrief:        { role: 'owner',   fn: function(ss, p) { return _aiBrief(ss, p.day || 'yesterday', !!p.fresh); } },
-  assistantUploadImage:  { role: 'owner',   fn: function(ss, p) { return _aiUploadImage(p.image || {}); } },
+  assistantLogin:        { perm: 'app', fn: function(ss) { _aiStaffTouchLogin(ss); return _aiBootstrap(ss); } },
+  assistantBootstrap:    { perm: 'app', fn: function(ss) { return _aiBootstrap(ss); } },
+  assistantChat:         { perm: 'chat', fn: function(ss, p, who) { return _aiChat(ss, p, who); } },
+  assistantConfirm:      { perm: 'chat', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
+  assistantConfirmOrder: { perm: 'chat', fn: function(ss, p, who) { return _aiConfirm(ss, p, who); } },
+  assistantLive:         { perm: 'live', fn: function(ss, p, who) { return _aiLive(ss, who); } },
+  assistantSetStatus:    { perm: 'live', lock: true, fn: function(ss, p) { return _aiWriteStatus(ss, p.orderId, p.status); } },
+  assistantCreateOrder:  { perm: 'orders.create', lock: true, fn: function(ss, p) { return _aiCreateOrderDirect(ss, p); } },
+  assistantOrders:       { perm: 'orders.view', fn: function(ss, p, who) { return _aiOrdersList(ss, p.filters || {}, who); } },
+  assistantOrderUpdate:  { perm: 'orders.edit', lock: true, fn: function(ss, p) { return _aiUpdateOrder(ss, p.orderId, p.changes || {}); } },
+  assistantMenuSave:     { perm: 'menu.availability', lock: true, fn: function(ss, p) { return _aiMenuSave(ss, p.item || {}); } },
+  assistantPins:         { perm: 'menu.edit', fn: function(ss, p) { return _aiSavePins(p.pins); } },
+  assistantDashboard:    { perm: 'reports.view', fn: function(ss, p) { return _aiDashboard(ss, p.range || {}); } },
+  assistantAnalyze:      { perm: 'reports.view', fn: function(ss, p) { return _aiAnalyze(ss, p.query || {}); } },
+  assistantCustomer:     { perm: 'customers.view', fn: function(ss, p, who) { return _aiCustomerLookup(ss, p.phone, who); } },
+  assistantCustomers:    { perm: 'customers.view', fn: function(ss, p, who) { return _aiCustomersList(ss, p.filters || {}, who); } },
+  assistantCustomerNote: { perm: 'customers.view', lock: true, fn: function(ss, p) { return _aiCustomerNote(ss, p.phone, p.note); } },
+  assistantBrief:        { perm: 'reports.view', fn: function(ss, p) { return _aiBrief(ss, p.day || 'yesterday', !!p.fresh); } },
+  assistantUploadImage:  { perm: 'menu.edit', fn: function(ss, p) { return _aiUploadImage(p.image || {}); } },
+  // الفريق والسجل والورديات والفلوس
+  assistantStaff:        { perm: 'staff.manage', fn: function(ss) { return _aiStaffList(ss); } },
+  assistantStaffSave:    { perm: 'staff.manage', lock: true, fn: function(ss, p) { return _aiStaffSave(ss, p.user || {}); } },
+  assistantMyPin:        { perm: 'app', lock: true, fn: function(ss, p) { return _aiChangeMyPin(ss, p.newPin); } },
+  assistantAudit:        { perm: 'audit.view', fn: function(ss, p) { return _aiAuditList(ss, p.filters || {}); } },
+  assistantShift:        { perm: 'shifts.own', fn: function(ss) { return _aiShiftMine(ss); } },
+  assistantShiftOpen:    { perm: 'shifts.own', lock: true, fn: function(ss, p) { return _aiShiftOpen(ss, p); } },
+  assistantShiftCash:    { perm: 'shifts.own', lock: true, fn: function(ss, p) { return _aiShiftCash(ss, p); } },
+  assistantShiftClose:   { perm: 'shifts.own', lock: true, fn: function(ss, p) { return _aiShiftClose(ss, p); } },
+  assistantShifts:       { perm: 'shifts.all', fn: function(ss, p) { return _aiShiftsList(ss, p.filters || {}); } },
+  assistantPay:          { perm: 'orders.pay', lock: true, fn: function(ss, p) { return _aiPay(ss, p); } },
+  assistantDiscount:     { perm: 'orders.edit', lock: true, fn: function(ss, p) { return _aiDiscount(ss, p); } },
 };
 
 function _assistantRoute(ss, payload) {
   _AI_MEMO = {};
-  var auth = _aiCheckPin(payload.pin);
+  _AI_AUDIT = [];
+  _AI_USER = null;
+  _AI_APPROVER = null;
+  _AI_APPROVED = false;
+  var auth = _aiAuth(payload.pin);
   if (!auth.ok) return _json({ error: auth.error, code: 'AUTH' });
+  _AI_USER = auth.user;
 
   var route = AI_ROUTES[payload.action];
   if (!route) return _json({ error: 'Unknown assistant action' });
-  if (route.role === 'owner' && auth.role !== 'owner') return _json({ error: 'الصلاحية دي لصاحب المطعم بس.', code: 'FORBIDDEN' });
+  if (!_aiCan(route.perm)) {
+    return _json({ error: 'دي مش من صلاحيات «' + _aiRoleLabel(auth.user.role) + '».', code: 'FORBIDDEN', perm: route.perm });
+  }
+  // موافقة المدير: الكاشير بيبعت باسورد المدير مع نفس الطلب، والسيرفر بيتأكد إن المدير عنده الصلاحية
+  if (payload.approverPin) {
+    var approver = _aiUserByPin(String(payload.approverPin).trim());
+    if (!approver || approver.disabled) {
+      _aiCountFail();
+      return _json({ error: 'باسورد الموافقة غلط.', code: 'APPROVAL', bad: true });
+    }
+    _AI_APPROVER = approver;
+  }
 
   try {
-    return _json(route.fn(ss, payload, auth.role));
+    var out = route.lock
+      ? _aiLocked(function() { return route.fn(ss, payload, auth.user.role); })
+      : route.fn(ss, payload, auth.user.role);
+    _aiAuditFlush(ss);
+    return _json(out);
   } catch (err) {
+    if (err && err.aiCode) {
+      return _json({ error: err.message, code: err.aiCode, perm: err.perm, permLabel: err.perm ? _aiPermLabel(err.perm) : undefined });
+    }
     console.error(err);
     return _json({ error: 'حصلت مشكلة في السيرفر: ' + err.message });
   }
@@ -150,36 +190,43 @@ function _aiLocked(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
-// ───────────────────────── الباسورد والأدوار ─────────────────────────
-function _aiCheckPin(pin) {
-  var owner = _aiProp('ASSISTANT_PIN');
-  var cashier = _aiProp('CASHIER_PIN');
-  if (!owner) return { ok: false, error: 'لسه محدش حط ASSISTANT_PIN في Script Properties.' };
-
+// ───────────────────────── الباسورد ─────────────────────────
+function _aiCountFail() {
   var cache = CacheService.getScriptCache();
-  var fails = Number(cache.get('ai_fails') || 0);
-  if (fails >= AI.LOCK_MAX_FAILS) return { ok: false, error: 'محاولات كتير غلط. استنى 10 دقايق وجرب تاني.' };
-  var p = String(pin || '');
-  if (p && p === owner) return { ok: true, role: 'owner' };
-  if (p && cashier && p === cashier) return { ok: true, role: 'cashier' };
-  cache.put('ai_fails', String(fails + 1), AI.LOCK_WINDOW_SEC);
+  cache.put('ai_fails', String(Number(cache.get('ai_fails') || 0) + 1), AI.LOCK_WINDOW_SEC);
+}
+
+// كل موظف بيدخل برقمه السري بس (من غير اسم)، فالأرقام لازم تبقى مختلفة
+function _aiAuth(pin) {
+  if (!_aiProp('ASSISTANT_PIN')) return { ok: false, error: 'لسه محدش حط ASSISTANT_PIN في Script Properties.' };
+  var cache = CacheService.getScriptCache();
+  if (Number(cache.get('ai_fails') || 0) >= AI.LOCK_MAX_FAILS) return { ok: false, error: 'محاولات كتير غلط. استنى 10 دقايق وجرب تاني.' };
+  var user = _aiUserByPin(String(pin || '').trim());
+  if (user && user.disabled) return { ok: false, error: 'الحساب ده موقوف. كلّم صاحب المطعم.' };
+  if (user) return { ok: true, user: user, role: user.role };
+  _aiCountFail();
   return { ok: false, error: 'الباسورد غلط.' };
 }
 
 // ───────────────────────── أول تحميل للوحة ─────────────────────────
-function _aiBootstrap(ss, role) {
+function _aiBootstrap(ss) {
+  var u = _AI_USER;
   var rows = _aiMenuRows(ss);
-  var menu = rows
-    .filter(function(r) { return role === 'owner' || !r.hidden; })
-    .map(_aiMenuRowPublic);
+  var seeHidden = _aiCan('menu.edit') || _aiCan('menu.availability');
+  var prices = _aiCan('prices.view');
+  _aiPaySince();
   return {
     success: true,
     version: AI.VERSION,
-    role: role,
+    role: u.role,
+    user: { id: u.id, name: u.name, role: u.role, roleLabel: _aiRoleLabel(u.role), legacy: !!u.legacy },
+    perms: _aiPermList(),
+    payMethods: Object.keys(AI_PAY).map(function(k) { return { key: k, label: AI_PAY[k] }; }),
+    shift: _aiCan('shifts.own') ? _aiShiftPublic(_aiMyShift(ss)) : null,
     brand: 'بصلة مصر',
     categories: _aiCategories(rows),
-    menu: menu,
-    popular: _aiPopular(ss, rows),
+    menu: prices ? rows.filter(function(r) { return seeHidden || !r.hidden; }).map(_aiMenuRowPublic) : [],
+    popular: prices ? _aiPopular(ss, rows) : [],
     pins: _aiGetPins(),
   };
 }
@@ -331,10 +378,11 @@ function _aiSystemPrompt(menu, role) {
     }
     return '- ' + it.category + ' | ' + it.name + ' | ' + p;
   });
-  var owner = role === 'owner';
+  var owner = _aiCan('reports.view');
+  var canMenu = _aiCan('menu.edit');
 
   return [
-    'إنت المساعد الداخلي لمطعم «بصلة مصر». اللي بيكلمك ' + (owner ? 'صاحب المطعم' : 'الكاشير') + '، مش زبون.',
+    'إنت المساعد الداخلي لمطعم «بصلة مصر». اللي بيكلمك ' + (_AI_USER ? _AI_USER.name + ' (' + _aiRoleLabel(_AI_USER.role) + ')' : 'الكاشير') + '، مش زبون.',
     'اتكلم بالعامية المصرية، مختصر وواضح، والأسعار بالجنيه. استخدم **عريض** للأرقام المهمة بس.',
     'النهارده ' + dow + '، والوقت ' + now + ' (' + tz + ').',
     '',
@@ -348,8 +396,10 @@ function _aiSystemPrompt(menu, role) {
     '- find_orders: تدوّر على أوردرات (برقم، أو طاولة، أو حالة، أو وقت، أو صنف). استخدمها قبل أي تعديل لو مش متأكد من رقم الأوردر.',
     '- propose_order_edit: تعديل أوردر موجود: تزويد أو شيل أصناف، أو تغيير الطاولة أو الملاحظات.',
     '- propose_status_change: تغيير حالة أوردر أو إلغاؤه.',
-    owner ? '- propose_menu_change: أي تعديل في المنيو: إضافة صنف، تغيير الاسم أو السعر أو الأحجام أو الخصم أو الوصف أو القسم أو الصورة، إخفاء أو إظهار. «امسح الصنف» معناها إخفاء.' : '',
-    owner ? '- analyze: أي سؤال أرقام أو مقارنة أو تحليل. اختار الفلاتر والتجميع المناسبين للسؤال. الحساب بيحصل في الأداة، فمتحسبش إنت ومتألفش أرقام. النتيجة بتظهر ككارت برسم، فلخّص أهم ملاحظة في سطرين وقول السبب المحتمل لو واضح.' : '- الكاشير ملوش صلاحية تقارير الفلوس ولا تعديل المنيو. لو طلبهم، قوله إنها لصاحب المطعم.',
+    canMenu ? '- propose_menu_change: أي تعديل في المنيو: إضافة صنف، تغيير الاسم أو السعر أو الأحجام أو الخصم أو الوصف أو القسم أو الصورة، إخفاء أو إظهار. «امسح الصنف» معناها إخفاء.'
+      : _aiCan('menu.availability') ? '- propose_menu_change: إخفاء أو إظهار صنف بس (لو خلص أو رجع). باقي تعديلات المنيو لصاحب المطعم.' : '',
+    '- أي حاجة محتاجة موافقة مدير (إلغاء، خصم) الكارت بيطلب باسورد المدير لوحده لما يتأكد، فمتقولش إنها ممنوعة.',
+    owner ? '- analyze: أي سؤال أرقام أو مقارنة أو تحليل. اختار الفلاتر والتجميع المناسبين للسؤال. الحساب بيحصل في الأداة، فمتحسبش إنت ومتألفش أرقام. النتيجة بتظهر ككارت برسم، فلخّص أهم ملاحظة في سطرين وقول السبب المحتمل لو واضح.' : '- تقارير الفلوس لصاحب المطعم بس. لو اتطلبت، قول كده بلطف.',
     '- أسئلة المنيو والترشيحات: من المنيو اللي تحت بس، واحسب الإجمالي صح.',
     '',
     'المنيو المتاح دلوقتي (القسم | الصنف | السعر أو الأحجام):',
@@ -437,7 +487,7 @@ function _aiToolDecls(role) {
       },
     },
   ];
-  if (role === 'owner') {
+  if (_aiCan('menu.edit') || _aiCan('menu.availability')) {
     tools.push({
       name: 'propose_menu_change',
       description: 'يجهّز كارت لتعديل المنيو. action=add لصنف جديد (لازم name و category و price). action=update لتعديل صنف موجود (item = اسمه الحالي). action=hide أو show.',
@@ -464,6 +514,8 @@ function _aiToolDecls(role) {
         required: ['action'],
       },
     });
+  }
+  if (_aiCan('reports.view')) {
     tools.push({
       name: 'analyze',
       description: 'يحلّل الطلبات: يفلتر ويجمّع ويقارن. group_by customer = أحسن العملاء (الطلبات اللي فيها موبايل بس). group_by source = منيو QR مقابل الكاشير مقابل المساعد. أمثلة: «الخميس ولا الجمعة» = group_by weekday. «الطاجن الشهر ده مقابل اللي فات» = items [طاجن] + compare previous_period. «إيه اللي متباعش» = group_by item + include_unsold.',
@@ -495,14 +547,16 @@ function _aiToolDecls(role) {
 }
 
 function _aiRunTool(ctx, name, args) {
-  var owner = ctx.role === 'owner';
+  var owner = _aiCan('reports.view');
   switch (name) {
     case 'prepare_order':         return _aiToolOrder(ctx, args);
     case 'find_orders':           return _aiFindOrdersTool(ctx, args);
     case 'find_customer':         return _aiFindCustomerTool(ctx, args);
     case 'propose_order_edit':    return _aiToolOrderEdit(ctx, args);
     case 'propose_status_change': return _aiToolStatus(ctx, args);
-    case 'propose_menu_change':   return owner ? _aiToolMenu(ctx, args) : { error: 'لصاحب المطعم بس' };
+    case 'propose_menu_change':
+      if (_aiCan('menu.edit') || (_aiCan('menu.availability') && (args.action === 'hide' || args.action === 'show'))) return _aiToolMenu(ctx, args);
+      return { error: 'التعديل ده لصاحب المطعم بس' };
     case 'analyze':
       if (!owner) return { error: 'لصاحب المطعم بس' };
       var rep = _aiAnalyze(ctx.ss, args);
@@ -538,15 +592,16 @@ function _aiConfirm(ss, payload, role) {
     var act = JSON.parse(raw);
     var out;
     if (act.type === 'order') {
+      _aiRequire('orders.create');
       var data = payload.edits || { table: act.table, note: act.note, lines: act.lines };
       if (!data.customer) data.customer = act.customer;
       out = _aiCommitOrder(ss, data);
     } else if (act.type === 'edit') {
+      _aiRequire('orders.edit');
       out = _aiUpdateOrder(ss, act.orderId, payload.edits ? { lines: payload.edits.lines, table: payload.edits.table, note: payload.edits.note } : act.changes);
     } else if (act.type === 'status') {
       out = _aiWriteStatus(ss, act.orderId, act.to);
     } else if (act.type === 'menu') {
-      if (role !== 'owner') return { error: 'تعديل المنيو لصاحب المطعم بس.' };
       out = _aiMenuSave(ss, act.item);
     } else {
       out = { error: 'نوع كارت مش معروف' };
@@ -554,6 +609,24 @@ function _aiConfirm(ss, payload, role) {
     if (out.success) cache.remove(key);
     return out;
   });
+}
+
+// الحالة الجاية مسموحة للموظف ده؟ المطبخ بيتحرك بين جديد وبيتحضّر وجاهز بس،
+// والإلغاء وفتح أوردر مقفول محتاجين صلاحية (أو موافقة المدير)
+function _aiCheckTransition(o, to) {
+  var from = o.key;
+  if (from === to) return;
+  if (!_aiCan('orders.status')) {
+    var kitchenOk = (from === 'new' && to === 'preparing') || (from === 'preparing' && (to === 'ready' || to === 'new')) || (from === 'ready' && to === 'preparing');
+    if (!_aiCan('orders.kitchen') || !kitchenOk) _aiRequire('orders.status');
+    return;
+  }
+  if (to === 'cancelled') {
+    _aiRequire('orders.cancel');
+    if (o.paid && !o.legacyPaid) _aiRequire('orders.refund');
+    return;
+  }
+  if (from === 'cancelled' || (from === 'delivered' && to !== 'delivered')) _aiRequire('orders.editClosed');
 }
 
 // ───────────────────────── المنيو ─────────────────────────
@@ -674,9 +747,13 @@ function _aiPriceLine(menu, req) {
   var it = found.item, size = '', price = it.price;
   var opts = _aiSizeOptions(it);
   if (opts) {
+    // الاسم بالظبط الأول (لو فيه حجم اسمه «وسط» فعلاً)، وبعدين «عادي» أو الحجم اللي بسعر الصنف الأساسي
     var want = _aiNorm(req.size);
-    if (want === _aiNorm('وسط') || want === _aiNorm('متوسط') || (!want && req.size === '')) want = _aiNorm('عادي');
-    var v = want && opts.filter(function(x) { return _aiNorm(x.name) === want; })[0];
+    var byName = function(n) { return opts.filter(function(x) { return _aiNorm(x.name) === n; })[0]; };
+    var v = want ? byName(want) : null;
+    if (!v && (!want || want === _aiNorm('وسط') || want === _aiNorm('متوسط') || want === _aiNorm('عادي'))) {
+      v = byName(_aiNorm('عادي')) || opts.filter(function(x) { return x.price === it.price; })[0];
+    }
     if (!v) {
       return { problem: {
         requested: it.name,
@@ -739,6 +816,7 @@ function _aiCommitOrder(ss, data, source) {
   sh.appendRow(row);
   sh.setRowHeight(sh.getLastRow(), 34);
   _aiDirty(!!cust.phone);
+  _aiAudit('أوردر جديد', id, table + ' · ' + total + ' ج.م · ' + priced.lines.length + ' صنف');
   return { success: true, kind: 'order', orderId: id, total: total, table: table, order: _aiOrderPublic(_aiRowToOrder(row)) };
 }
 
@@ -747,7 +825,20 @@ function _aiCreateOrderDirect(ss, p) {
   var cache = CacheService.getScriptCache();
   var cid = p.clientId ? 'ai_cid_' + String(p.clientId).slice(0, 60) : '';
   if (cid && cache.get(cid)) return JSON.parse(cache.get(cid));
+  // التيك أواي بيدفع وهو بيطلب: نتأكد من الوردية وطريقة الدفع قبل ما نسجّل أي حاجة
+  var shift = null;
+  if (p.pay) {
+    _aiRequire('orders.pay');
+    if (!AI_PAY[p.pay.method]) return { error: 'اختار طريقة الدفع.' };
+    shift = _aiMyShift(ss);
+    if (!shift) _aiFail('NO_SHIFT', 'افتح ورديتك الأول عشان تحصّل فلوس.');
+  }
   var out = _aiCommitOrder(ss, { table: p.table, note: p.note, lines: p.lines, customer: p.customer }, AI_SOURCES.cashier);
+  if (out.success && p.pay) {
+    var paid = _aiPayOrders(ss, [out.orderId], p.pay.method, p.pay.tendered, shift);
+    if (paid.error) out.payError = paid.error;
+    else { out.payment = paid; out.order = paid.orders[0]; }
+  }
   if (cid && out.success) cache.put(cid, JSON.stringify(out), 21600);
   return out;
 }
@@ -758,9 +849,20 @@ function _aiUpdateOrder(ss, orderId, changes) {
   if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
   _aiEnsureOrderCols(sh);
   var row = sh.getRange(f.row, 1, 1, AI.ORDER_COLS).getValues()[0];
+  var before = _aiRowToOrder(row);
   var oldPhone = _aiPhone(row[9]);
   var legacy = AI_LEGACY_SOURCE[String(row[7] || '').trim()];
   if (legacy && !row[10]) { row[10] = AI_SOURCES[legacy]; row[7] = ''; }
+
+  var closed = before.key === 'delivered' || before.key === 'cancelled';
+  if (changes.lines || changes.table != null) {
+    if (before.paid && !before.legacyPaid && changes.lines) {
+      return { error: 'الأوردر ده اتدفع. لو عايز تزوّد، اعمل أوردر جديد؛ ولو عايز تشيل، ألغيه واسترجع الفلوس.' };
+    }
+    if (closed) _aiRequire('orders.editClosed');
+  }
+  if (changes.status) _aiCheckTransition(before, changes.status);
+  var discount = _aiMoney(row[11]);
 
   if (changes.lines) {
     var priced = _aiPriceLines(_aiMenu(ss), changes.lines);
@@ -775,7 +877,9 @@ function _aiUpdateOrder(ss, orderId, changes) {
       if (match) l.extra = match.extra;
     });
     row[3] = _aiItemsString(priced.lines);
-    row[5] = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
+    var gross = priced.lines.reduce(function(s, l) { return s + l.total; }, 0);
+    if (discount > gross) { discount = gross; row[11] = gross; }
+    row[5] = gross - discount;
   }
   if (changes.table != null) row[2] = String(changes.table).trim() || row[2];
   if (changes.note != null) row[4] = String(changes.note).trim();
@@ -790,9 +894,22 @@ function _aiUpdateOrder(ss, orderId, changes) {
     row[8] = cust.name;
     row[9] = cust.phone;
   }
+  var refund = null;
+  if (changes.status === 'cancelled' && before.paid && !before.legacyPaid) {
+    refund = _aiRefundOrder(ss, before, row);
+  }
   sh.getRange(f.row, 1, 1, AI.ORDER_COLS).setValues([row]);
   _aiDirty(!!(oldPhone || _aiPhone(row[9])));
-  return { success: true, kind: 'edit', order: _aiOrderPublic(_aiRowToOrder(row)) };
+  var after = _aiRowToOrder(row);
+  var diff = [];
+  if (before.itemsText !== after.itemsText) diff.push('الأصناف: ' + before.total + ' ← ' + after.total + ' ج.م');
+  if (before.table !== after.table) diff.push('الطاولة: ' + before.table + ' ← ' + after.table);
+  if (before.note !== after.note) diff.push('ملاحظة المطبخ');
+  if (before.internalNote !== after.internalNote) diff.push('ملاحظة داخلية');
+  if (before.customerPhone !== after.customerPhone || before.customerName !== after.customerName) diff.push('العميل');
+  if (diff.length) _aiAudit('تعديل أوردر', before.id, diff.join(' · '));
+  if (before.key !== after.key) _aiAudit(after.key === 'cancelled' ? 'إلغاء أوردر' : 'تغيير حالة', before.id, _aiStatusText(before.key) + ' ← ' + _aiStatusText(after.key) + (refund ? ' · رجّع ' + refund.amount + ' ج.م' : ''));
+  return { success: true, kind: 'edit', order: _aiOrderPublic(after), refund: refund };
 }
 
 function _aiWriteStatus(ss, orderId, key) {
@@ -800,10 +917,26 @@ function _aiWriteStatus(ss, orderId, key) {
   var sh = ss.getSheetByName(SH.ORDERS);
   var f = sh && _aiFindOrderRow(sh, orderId);
   if (!f) return { error: 'الأوردر ' + orderId + ' مش موجود.' };
-  var wasCancelled = _aiStatusKey(f.data[6]) === 'cancelled';
-  sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
-  _aiDirty((key === 'cancelled' || wasCancelled) && !!_aiPhone(f.data[9]));
-  return { success: true, kind: 'status', orderId: f.data[0], status: key, statusLabel: AI_STATUS[key] };
+  var o = _aiRowToOrder(f.data);
+  if (o.key === key) return { success: true, kind: 'status', orderId: o.id, status: key, statusLabel: AI_STATUS[key] };
+  _aiCheckTransition(o, key);
+  var refund = null;
+  if (key === 'cancelled' && o.paid && !o.legacyPaid) {
+    var row = f.data.slice();
+    while (row.length < AI.ORDER_COLS) row.push('');
+    refund = _aiRefundOrder(ss, o, row);
+    row[6] = AI_STATUS[key];
+    sh.getRange(f.row, 1, 1, AI.ORDER_COLS).setValues([row]);
+  } else {
+    sh.getRange(f.row, 7).setValue(AI_STATUS[key]);
+  }
+  _aiDirty((key === 'cancelled' || o.key === 'cancelled') && !!o.customerPhone);
+  _aiAudit(key === 'cancelled' ? 'إلغاء أوردر' : 'تغيير حالة', o.id, _aiStatusText(o.key) + ' ← ' + _aiStatusText(key) + (refund ? ' · رجّع ' + refund.amount + ' ج.م' : ''));
+  return { success: true, kind: 'status', orderId: o.id, status: key, statusLabel: AI_STATUS[key], refund: refund };
+}
+
+function _aiStatusText(k) {
+  return { new: 'جديد', preparing: 'بيتحضّر', ready: 'جاهز', delivered: 'اتسلّم', cancelled: 'ملغي' }[k] || k || '—';
 }
 
 // ───────────────────────── الأوردرات: أدوات الشات ─────────────────────────
@@ -928,6 +1061,12 @@ function _aiMenuSave(ss, item) {
   if (existing && item.expectName && existing.name !== item.expectName) {
     return { error: 'شيت المنيو اتغير من ساعة ما فتحت الصنف. اعمل تحديث وجرّب تاني.' };
   }
+  // إخفاء/إظهار بس = صلاحية المدير، أي تعديل تاني = صاحب المطعم
+  var onlyVisibility = existing && existing.name === name && existing.category === category && existing.price === price
+    && JSON.stringify(existing.sizes) === JSON.stringify(sizes) && (existing.discount || 0) === discount
+    && (item.description == null || String(item.description).trim() === existing.description)
+    && (item.image == null || String(item.image).trim() === existing.image);
+  _aiRequire(onlyVisibility ? 'menu.availability' : 'menu.edit');
   var clash = rows.filter(function(r) { return _aiNorm(r.name) === _aiNorm(name) && (!existing || r.row !== existing.row); })[0];
   if (clash) return { error: 'فيه صنف تاني بنفس الاسم في «' + clash.category + '».' };
 
@@ -953,6 +1092,10 @@ function _aiMenuSave(ss, item) {
   sh.getRange(row, 1, 1, 13).setValues([values]);
   _aiClearMenuCache();
   _aiDirty();
+  if (!existing) _aiAudit('صنف جديد', name, category + ' · ' + price + ' ج.م');
+  else if (onlyVisibility) _aiAudit(item.hidden ? 'إخفاء صنف' : 'إظهار صنف', name, '');
+  else _aiAudit('تعديل المنيو', name, _aiMenuDiff(existing, { name: name, category: category, price: price, sizes: sizes, discount: discount, description: values[10], hidden: !!item.hidden, image: values[12] })
+    .map(function(d) { return d.field + ': ' + d.from + ' ← ' + d.to; }).join(' · '));
   // لو الاسم اتغير، التثبيت يمشي مع الاسم الجديد
   if (existing && existing.name !== name) {
     var pins = _aiGetPins().map(function(p) { return p === existing.name ? name : p; });
@@ -1142,6 +1285,11 @@ function _aiRowToOrder(r) {
     id: r[0], time: r[1], table: String(r[2]), itemsText: String(r[3] || ''), lines: _aiParseItems(r[3]),
     note: String(r[4] || ''), total: _aiMoney(r[5]), status: String(r[6] || ''), key: _aiStatusKey(r[6]),
     internalNote: legacy ? '' : h, customerName: String(r[8] || '').trim(), customerPhone: _aiPhone(r[9]),
+    discount: _aiMoney(r[11]),
+    paid: String(r[12] || '').indexOf('مدفوع') === 0 || (r[1] instanceof Date && r[1] < _aiPaySince()),
+    legacyPaid: !r[12] && r[1] instanceof Date && r[1] < _aiPaySince(),
+    refunded: String(r[12] || '') === 'مرتجع',
+    payMethod: String(r[13] || ''), shiftId: String(r[14] || ''),
   };
 }
 
@@ -1169,8 +1317,9 @@ function _aiOrderPublic(o) {
     id: o.id, time: _aiStamp(o.time),
     minutes: Math.max(0, Math.round((Date.now() - o.time.getTime()) / 60000)),
     table: o.table, lines: o.lines, itemsText: o.itemsText, note: o.note,
-    total: o.total, status: o.key || o.status, internalNote: o.internalNote, source: o.source,
+    total: _aiCan('prices.view') ? o.total : null, status: o.key || o.status, internalNote: o.internalNote, source: o.source,
     customerName: o.customerName, customerPhone: o.customerPhone,
+    discount: o.discount, paid: o.paid, legacyPaid: !!o.legacyPaid, refunded: o.refunded, payMethod: o.payMethod, shiftId: o.shiftId,
   };
 }
 
@@ -1191,6 +1340,8 @@ function _aiOrdersList(ss, f, role) {
   if (f.status === 'active') list = list.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; });
   else if (AI_STATUS[f.status]) list = list.filter(function(o) { return o.key === f.status; });
   if (f.table) list = list.filter(function(o) { return o.table === String(f.table); });
+  if (f.paid === 'unpaid') list = list.filter(function(o) { return !o.paid && o.key !== 'cancelled'; });
+  if (f.paid === 'paid') list = list.filter(function(o) { return o.paid && !o.legacyPaid; });
   if (f.phone) { var ph = _aiPhone(f.phone); list = list.filter(function(o) { return o.customerPhone === ph; }); }
   if (f.q) {
     var q = _aiNorm(f.q);
@@ -1204,7 +1355,7 @@ function _aiOrdersList(ss, f, role) {
   var revenue = list.filter(function(o) { return o.key !== 'cancelled'; }).reduce(function(s, o) { return s + o.total; }, 0);
   var offset = Math.max(0, Number(f.offset) || 0);
   var limit = Math.max(1, Math.min(200, Number(f.limit) || 60));
-  return { success: true, total: total, revenue: role === 'cashier' ? null : revenue, orders: list.slice(offset, offset + limit).map(_aiOrderPublic) };
+  return { success: true, total: total, revenue: _aiCan('revenue.view') ? revenue : null, orders: list.slice(offset, offset + limit).map(_aiOrderPublic) };
 }
 
 // ───────────────────────── الفترات ─────────────────────────
@@ -1416,9 +1567,16 @@ function _aiLive(ss, role) {
   var cache = CacheService.getScriptCache();
   var ck = 'ai_live_' + role;
   var hit = cache.get(ck);
-  if (hit) return JSON.parse(hit);
+  if (hit) return _aiWithShift(ss, JSON.parse(hit));
   var out = _aiBuildLive(ss, role);
   try { cache.put(ck, JSON.stringify(out), AI.LIVE_CACHE_SEC); } catch (e) { /* كبير */ }
+  return _aiWithShift(ss, out);
+}
+
+// ملخص وردية الموظف بيتضاف لكل تحديث لايف (من كاش صغير خاص بيه)
+function _aiWithShift(ss, out) {
+  if (!_aiCan('shifts.own')) return out;
+  out.shift = _aiShiftCached(ss);
   return out;
 }
 
@@ -1455,9 +1613,13 @@ function _aiBuildLive(ss, role) {
   var valid = today.filter(function(o) { return o.key !== 'cancelled'; });
   var revenue = valid.reduce(function(s, o) { return s + o.total; }, 0);
 
-  var active = recent.filter(function(o) { return AI_ACTIVE_KEYS.indexOf(o.key) !== -1; }).map(_aiOrderPublic);
-  var late = active.filter(function(o) { return o.status !== 'ready' && o.minutes >= AI.LATE_MINUTES; });
-  var owner = role === 'owner';
+  // عمود «الحساب»: أوردرات اتسلّمت ولسه متدفعتش (للي بيحصّل فلوس بس)
+  var bills = _aiCan('orders.pay');
+  var active = recent.filter(function(o) {
+    return AI_ACTIVE_KEYS.indexOf(o.key) !== -1 || (bills && o.key === 'delivered' && !o.paid);
+  }).map(_aiOrderPublic);
+  var late = active.filter(function(o) { return (o.status === 'new' || o.status === 'preparing') && o.minutes >= AI.LATE_MINUTES; });
+  var owner = _aiCan('revenue.view');
 
   return {
     success: true,
@@ -1467,7 +1629,8 @@ function _aiBuildLive(ss, role) {
       revenue: owner ? revenue : null,
       orders: valid.length,
       avg: owner && valid.length ? Math.round(revenue / valid.length) : null,
-      active: active.length,
+      active: active.filter(function(o) { return o.status !== 'delivered'; }).length,
+      unpaid: active.filter(function(o) { return !o.paid; }).length,
       cancelled: today.length - valid.length,
     },
     active: active,
@@ -1501,19 +1664,18 @@ function _aiCleanCustomer(c) {
 // عمودين للعميل في شيت الطلبات (I و J)، بيتضافوا لوحدهم أول مرة
 function _aiEnsureOrderCols(sh) {
   var cache = CacheService.getScriptCache();
-  if (cache.get('ai_ordcols')) return;
-  var h = sh.getRange(3, 9, 1, 3).getValues()[0];
-  if (!h[0] || !h[1] || !h[2]) {
-    sh.getRange(3, 9, 1, 3).setValues([['اسم العميل', 'موبايل العميل', 'المصدر']]);
+  if (cache.get('ai_ordcols5')) return;
+  var heads = ['اسم العميل', 'موبايل العميل', 'المصدر', 'الخصم', 'الدفع', 'طريقة الدفع', 'الوردية'];
+  var h = sh.getRange(3, 9, 1, heads.length).getValues()[0];
+  if (h.some(function(x) { return !x; })) {
+    sh.getRange(3, 9, 1, heads.length).setValues([heads]);
     try {
-      sh.getRange(3, 8).copyFormatToRange(sh, 9, 11, 3, 3);
-      sh.setColumnWidth(9, 140);
-      sh.setColumnWidth(10, 130);
-      sh.setColumnWidth(11, 100);
+      sh.getRange(3, 8).copyFormatToRange(sh, 9, 8 + heads.length, 3, 3);
+      [140, 130, 100, 80, 90, 110, 90].forEach(function(w, i) { sh.setColumnWidth(9 + i, w); });
     } catch (e) { console.warn(e); }
   }
   try { sh.getRange('J4:J').setNumberFormat('@'); } catch (e) { console.warn(e); }
-  cache.put('ai_ordcols', '1', 21600);
+  cache.put('ai_ordcols5', '1', 21600);
 }
 
 // كل العملاء محسوبين من الطلبات نفسها، فالأرقام دايماً مظبوطة حتى لو أوردر اتعدّل أو اتلغى
@@ -1612,7 +1774,7 @@ function _aiCustomerPublic(c, role, notes) {
     daysAgo: c.last ? Math.floor((Date.now() - c.last) / 86400000) : null,
     notes: notes || '',
   };
-  if (role === 'owner') { out.total = c.total; out.avg = c.avg; }
+  if (_aiCan('revenue.view')) { out.total = c.total; out.avg = c.avg; }
   return out;
 }
 
@@ -1635,7 +1797,7 @@ function _aiCustomersList(ss, f, role) {
       return (digits && c.phone.indexOf(digits) !== -1) || (q && _aiNorm(c.name).indexOf(q) !== -1);
     });
   }
-  var sort = f.sort === 'spent' && role !== 'owner' ? 'orders' : (f.sort || 'recent');
+  var sort = f.sort === 'spent' && !_aiCan('revenue.view') ? 'orders' : (f.sort || 'recent');
   list.sort(function(a, b) {
     if (sort === 'orders') return b.orders - a.orders || b.last - a.last;
     if (sort === 'spent') return b.total - a.total;
@@ -1834,7 +1996,7 @@ function onEdit(e) {
     var cache = CacheService.getScriptCache();
     if (name === SH.MENU) cache.removeAll(['ai_menu', 'ai_popular', 'menu_json']);
     else if (name === SH.ORDERS) {
-      cache.removeAll(['ai_live_owner', 'ai_live_cashier', 'ai_cstats']);
+      cache.removeAll(['ai_live_owner', 'ai_live_manager', 'ai_live_cashier', 'ai_live_kitchen', 'ai_cstats']);
       cache.put('ai_csync', '1', 21600);
     }
   } catch (err) { /* simple trigger: مفيش حاجة نعملها */ }
@@ -1882,4 +2044,564 @@ function _aiSubmitCustomerOrder(ss, payload) {
     _aiDirty();
     return { success: true, orderId: id, total: total };
   });
+}
+
+// ═══════════════════════════════════════════════════════════
+//  👤 الفريق والصلاحيات
+// ═══════════════════════════════════════════════════════════
+// الصلاحيات ثابتة لكل دور. اللي في AI_APPROVABLE الكاشير يقدر يعملها بموافقة المدير (باسورده).
+var AI_ROLES = {
+  owner:   { label: 'صاحب المطعم', perms: '*' },
+  manager: { label: 'مدير وردية', perms: ['app', 'chat', 'live', 'print', 'orders.view', 'orders.create', 'orders.edit', 'orders.editClosed', 'orders.status',
+    'orders.cancel', 'orders.discount', 'orders.pay', 'orders.refund', 'prices.view', 'revenue.view', 'customers.view',
+    'menu.availability', 'shifts.own', 'shifts.all', 'audit.view'] },
+  cashier: { label: 'كاشير', perms: ['app', 'chat', 'live', 'print', 'orders.view', 'orders.create', 'orders.edit', 'orders.status', 'orders.pay',
+    'prices.view', 'customers.view', 'shifts.own'] },
+  kitchen: { label: 'مطبخ', perms: ['app', 'live', 'orders.kitchen', 'print.kitchen'] },
+};
+var AI_PERM_INFO = {
+  'live': 'شاشة اللايف', 'chat': 'المساعد', 'print': 'الطباعة',
+  'orders.create': 'تسجيل أوردر', 'orders.view': 'كل الطلبات', 'orders.edit': 'تعديل أوردر', 'orders.status': 'تغيير الحالة',
+  'orders.kitchen': 'حالات المطبخ بس', 'orders.cancel': 'إلغاء أوردر', 'orders.discount': 'خصم', 'orders.editClosed': 'تعديل أوردر مقفول',
+  'orders.pay': 'تحصيل الفلوس', 'orders.refund': 'استرجاع فلوس', 'prices.view': 'يشوف الأسعار', 'revenue.view': 'يشوف الإيراد',
+  'customers.view': 'العملاء', 'menu.availability': 'إخفاء وإظهار الأصناف', 'menu.edit': 'تعديل المنيو',
+  'reports.view': 'التقارير', 'shifts.own': 'ورديته', 'shifts.all': 'كل الورديات', 'audit.view': 'السجل', 'staff.manage': 'الفريق',
+};
+var AI_APPROVABLE = { 'orders.cancel': 1, 'orders.discount': 1, 'orders.refund': 1, 'orders.editClosed': 1 };
+var AI_PAY = { cash: 'كاش', vf: 'فودافون كاش', instapay: 'إنستاباي', card: 'فيزا' };
+
+// بيتملوا مع كل طلب في _assistantRoute (كل طلب بيشتغل لوحده)
+var _AI_USER = null;
+var _AI_APPROVER = null;
+var _AI_APPROVED = false;
+var _AI_AUDIT = [];
+
+function _aiRoleLabel(role) { return (AI_ROLES[role] || {}).label || role; }
+function _aiPermLabel(perm) { return AI_PERM_INFO[perm] || perm; }
+function _aiRoleHas(role, perm) {
+  var r = AI_ROLES[role];
+  return !!r && (r.perms === '*' || r.perms.indexOf(perm) !== -1);
+}
+function _aiCan(perm) { return !!_AI_USER && _aiRoleHas(_AI_USER.role, perm); }
+function _aiPermList() {
+  var r = AI_ROLES[_AI_USER.role];
+  return r.perms === '*' ? Object.keys(AI_PERM_INFO).concat(['app']) : r.perms.slice();
+}
+function _aiFail(code, msg, perm) {
+  var e = new Error(msg);
+  e.aiCode = code;
+  e.perm = perm;
+  throw e;
+}
+
+// لو الموظف عنده الصلاحية تمام، ولو هي من اللي بتتعمل بموافقة لازم باسورد مدير معاه نفس الصلاحية
+function _aiRequire(perm) {
+  if (_aiCan(perm)) return 'self';
+  var label = _aiPermLabel(perm);
+  if (AI_APPROVABLE[perm]) {
+    if (_AI_APPROVER && _AI_APPROVER.id !== _AI_USER.id && _aiRoleHas(_AI_APPROVER.role, perm)) {
+      _AI_APPROVED = true;
+      return 'approved';
+    }
+    _aiFail('APPROVAL', _AI_APPROVER ? 'الموافقة على «' + label + '» لازم تبقى من مدير الوردية أو صاحب المطعم.' : '«' + label + '» محتاج موافقة المدير.', perm);
+  }
+  _aiFail('FORBIDDEN', '«' + label + '» مش من صلاحيات ' + _aiRoleLabel(_AI_USER.role) + '.', perm);
+}
+
+// الباسورد بيتخزن مشفّر (SHA-256 + ملح خاص بالمشروع)، ومحدش يقدر يرجّعه حتى من الشيت
+function _aiSalt() {
+  var salt = _aiProp('AI_PIN_SALT');
+  if (!salt) {
+    salt = Utilities.getUuid();
+    PropertiesService.getScriptProperties().setProperty('AI_PIN_SALT', salt);
+    _aiProps().AI_PIN_SALT = salt;
+  }
+  return salt;
+}
+function _aiHash(pin) {
+  return 'h:' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, _aiSalt() + ':' + pin, Utilities.Charset.UTF_8));
+}
+
+// يعمل شيت جديد بنفس شكل شيتات المشروع
+function _aiMakeSheet(ss, name, title, hint, headers, widths) {
+  var sh = ss.insertSheet(name);
+  var C = typeof CLR === 'object' ? CLR : {};
+  var n = headers.length;
+  try {
+    sh.getRange(1, 1, 1, n).merge().setValue(title)
+      .setBackground(C.DARK || '#0F0F0F').setFontColor(C.BRAND || '#F5890A').setFontWeight('bold').setFontSize(14)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.setRowHeight(1, 50);
+    sh.getRange(2, 1, 1, n).merge().setValue(hint)
+      .setBackground(C.SLATE || '#1E293B').setFontColor('#94A3B8').setFontSize(9).setFontWeight('bold')
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.getRange(3, 1, 1, n).setValues([headers])
+      .setBackground(C.BRAND || '#F5890A').setFontColor('#000').setFontWeight('bold').setFontSize(10)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.setRowHeight(3, 36);
+    sh.getRange(1, 1, 3000, n).setFontFamily('Cairo');
+    sh.getRange(4, 1, 3000, n).setHorizontalAlignment('center').setVerticalAlignment('middle');
+    (widths || []).forEach(function(w, i) { sh.setColumnWidth(i + 1, w); });
+    sh.setFrozenRows(3);
+  } catch (e) { console.warn(e); }
+  return sh;
+}
+
+function _aiStaffSheet(ss) {
+  return ss.getSheetByName(AI.STAFF_SHEET) || _aiMakeSheet(ss, AI.STAFF_SHEET,
+    '👤   الفريق والصلاحيات',
+    'ضيف الموظفين من قسم «الفريق» في اللوحة. لو كتبت باسورد هنا بإيدك (أرقام) هيتشفّر لوحده أول ما حد يدخل.',
+    ['ID', 'الاسم', 'الدور', 'الباسورد', 'نشط', 'آخر دخول', 'اتضاف'], [70, 160, 120, 140, 70, 150, 150]);
+}
+
+function _aiRoleKey(label) {
+  var t = String(label || '').trim();
+  for (var k in AI_ROLES) if (AI_ROLES[k].label === t || k === t) return k;
+  return '';
+}
+
+// الفريق بيتقري من الشيت (ومتخزن 10 دقايق في الكاش). الباسورد المكتوب أرقام بإيد بيتشفّر هنا
+function _aiStaff(ss) {
+  return _aiMemo('staff', function() {
+    var cache = CacheService.getScriptCache();
+    var hit = cache.get('ai_staff');
+    if (hit) return JSON.parse(hit);
+    ss = ss || SpreadsheetApp.getActiveSpreadsheet();
+    var sh = ss.getSheetByName(AI.STAFF_SHEET);
+    if (!sh || sh.getLastRow() < 4) return [];
+    var rows = sh.getRange(4, 1, sh.getLastRow() - 3, 7).getValues();
+    var list = [];
+    rows.forEach(function(r, i) {
+      if (!r[0] && !r[1]) return;
+      var hash = String(r[3] || '').trim();
+      if (/^\d{4,8}$/.test(hash)) {
+        hash = _aiHash(hash);
+        sh.getRange(4 + i, 4).setValue(hash);
+      }
+      list.push({
+        row: 4 + i, id: String(r[0] || ('U' + (i + 1))), name: String(r[1] || '').trim(), role: _aiRoleKey(r[2]) || 'cashier',
+        hash: hash, active: String(r[4] || '').indexOf('✗') === -1,
+        lastLogin: r[5] instanceof Date ? _aiStamp(r[5]) : '', created: r[6] instanceof Date ? _aiYmd(r[6]) : '',
+      });
+    });
+    try { cache.put('ai_staff', JSON.stringify(list), 600); } catch (e) { /* كبير */ }
+    return list;
+  });
+}
+
+function _aiUserByPin(pin) {
+  if (!pin) return null;
+  var owner = _aiProp('ASSISTANT_PIN');
+  var cashier = _aiProp('CASHIER_PIN');
+  if (owner && pin === owner) return { id: 'owner', name: 'صاحب المطعم', role: 'owner', legacy: true };
+  if (cashier && pin === cashier) return { id: 'cashier', name: 'الكاشير', role: 'cashier', legacy: true };
+  if (!/^\d{4,8}$/.test(pin)) return null;
+  var h = _aiHash(pin);
+  var u = _aiStaff().filter(function(x) { return x.hash === h; })[0];
+  if (u && !u.active) return { disabled: true };
+  return u ? { id: u.id, name: u.name, role: u.role, row: u.row } : null;
+}
+
+function _aiPinTaken(pin, exceptId) {
+  if (pin === _aiProp('ASSISTANT_PIN') || pin === _aiProp('CASHIER_PIN')) return true;
+  var h = _aiHash(pin);
+  return _aiStaff().some(function(x) { return x.id !== exceptId && x.hash === h; });
+}
+
+function _aiStaffTouchLogin(ss) {
+  var u = _AI_USER;
+  if (u && !u.legacy && u.row) {
+    try {
+      _aiStaffSheet(ss).getRange(u.row, 6).setValue(new Date());
+      CacheService.getScriptCache().remove('ai_staff');
+    } catch (e) { console.warn(e); }
+  }
+  _aiAudit('دخول', '', '');
+}
+
+function _aiStaffList(ss) {
+  var legacy = [{ id: 'owner', name: 'صاحب المطعم', role: 'owner', roleLabel: _aiRoleLabel('owner'), active: true, legacy: true, note: 'باسورد ASSISTANT_PIN' }];
+  if (_aiProp('CASHIER_PIN')) legacy.push({ id: 'cashier', name: 'الكاشير', role: 'cashier', roleLabel: _aiRoleLabel('cashier'), active: true, legacy: true, note: 'باسورد CASHIER_PIN' });
+  return {
+    success: true,
+    staff: legacy.concat(_aiStaff(ss).map(function(u) {
+      return { id: u.id, name: u.name, role: u.role, roleLabel: _aiRoleLabel(u.role), active: u.active, lastLogin: u.lastLogin, created: u.created };
+    })),
+    roles: Object.keys(AI_ROLES).map(function(k) {
+      var r = AI_ROLES[k];
+      return { key: k, label: r.label, perms: r.perms === '*' ? Object.keys(AI_PERM_INFO) : r.perms.filter(function(x) { return AI_PERM_INFO[x]; }) };
+    }),
+    permLabels: AI_PERM_INFO,
+    approvable: Object.keys(AI_APPROVABLE),
+  };
+}
+
+// user: { id?, name, role, pin?, active }
+function _aiStaffSave(ss, u) {
+  var name = String(u.name || '').trim().slice(0, 40);
+  if (!name) return { error: 'اكتب اسم الموظف.' };
+  if (!AI_ROLES[u.role]) return { error: 'اختار الدور.' };
+  var pin = u.pin == null ? '' : String(u.pin).trim();
+  if (pin && !/^\d{4,8}$/.test(pin)) return { error: 'الباسورد لازم يبقى من 4 لـ 8 أرقام.' };
+  if (u.id === 'owner' || u.id === 'cashier') return { error: 'ده حساب قديم من Script Properties. اعمل حساب جديد مكانه.' };
+  var sh = _aiStaffSheet(ss);
+  var list = _aiStaff(ss);
+  var cur = u.id ? list.filter(function(x) { return x.id === u.id; })[0] : null;
+  if (u.id && !cur) return { error: 'الموظف ده مش موجود. اعمل تحديث.' };
+  if (!cur && !pin) return { error: 'اكتب باسورد للموظف الجديد.' };
+  if (pin && _aiPinTaken(pin, cur ? cur.id : null)) return { error: 'الباسورد ده مستخدم لموظف تاني. اختار رقم تاني.' };
+  if (cur && cur.id === _AI_USER.id && (u.active === false || u.role !== cur.role)) return { error: 'متقدرش تقفل حسابك أو تغيّر دورك بنفسك.' };
+  if (list.some(function(x) { return x.name === name && (!cur || x.id !== cur.id); })) return { error: 'فيه موظف بنفس الاسم. ميّزه بحاجة (مثلاً: أحمد ص).' };
+
+  var active = u.active !== false;
+  if (cur) {
+    sh.getRange(cur.row, 2, 1, 4).setValues([[name, _aiRoleLabel(u.role), pin ? _aiHash(pin) : cur.hash, active ? '✓' : '✗']]);
+  } else {
+    var maxId = list.reduce(function(m, x) { var n = Number(String(x.id).replace(/\D/g, '')); return n > m ? n : m; }, 0);
+    var id = 'U' + (maxId + 1);
+    sh.getRange(Math.max(sh.getLastRow() + 1, 4), 1, 1, 7).setValues([[id, name, _aiRoleLabel(u.role), _aiHash(pin), active ? '✓' : '✗', '', new Date()]]);
+    u.id = id;
+  }
+  CacheService.getScriptCache().remove('ai_staff');
+  delete _AI_MEMO.staff;
+  var what = !cur ? 'ضاف ' + name + ' (' + _aiRoleLabel(u.role) + ')'
+    : [cur.name !== name ? 'الاسم: ' + cur.name + ' ← ' + name : '', cur.role !== u.role ? 'الدور: ' + _aiRoleLabel(cur.role) + ' ← ' + _aiRoleLabel(u.role) : '',
+      pin ? 'غيّر الباسورد' : '', cur.active !== active ? (active ? 'فعّل الحساب' : 'وقّف الحساب') : ''].filter(String).join(' · ');
+  _aiAudit('الفريق', name, what || 'بدون تغيير');
+  return { success: true, id: u.id };
+}
+
+function _aiChangeMyPin(ss, newPin) {
+  var u = _AI_USER;
+  var pin = String(newPin || '').trim();
+  if (u.legacy) return { error: 'ده حساب من Script Properties. غيّر الباسورد من هناك، أو اعمل لنفسك حساب من «الفريق».' };
+  if (!/^\d{4,8}$/.test(pin)) return { error: 'الباسورد لازم يبقى من 4 لـ 8 أرقام.' };
+  if (_aiPinTaken(pin, u.id)) return { error: 'الرقم ده مستخدم. اختار رقم تاني.' };
+  _aiStaffSheet(ss).getRange(u.row, 4).setValue(_aiHash(pin));
+  CacheService.getScriptCache().remove('ai_staff');
+  _aiAudit('تغيير الباسورد', u.name, 'غيّر باسورده');
+  return { success: true };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  📜 السجل
+// ═══════════════════════════════════════════════════════════
+function _aiAuditSheet(ss) {
+  return ss.getSheetByName(AI.AUDIT_SHEET) || _aiMakeSheet(ss, AI.AUDIT_SHEET,
+    '📜   السجل  —  كل حاجة بتتعمل في اللوحة ومين عملها',
+    'بيتكتب لوحده. متعدّلش فيه عشان يفضل مرجع.',
+    ['الوقت', 'الموظف', 'الدور', 'العملية', 'الأوردر / الهدف', 'التفاصيل', 'وافق عليه'], [140, 130, 100, 120, 120, 380, 120]);
+}
+
+// بيتجمع خلال الطلب ويتكتب مرة واحدة في الآخر
+function _aiAudit(action, target, details) {
+  var u = _AI_USER;
+  if (!u) return;
+  _AI_AUDIT.push([new Date(), u.name, _aiRoleLabel(u.role), action, target == null ? '' : String(target), details || '', _AI_APPROVED && _AI_APPROVER ? _AI_APPROVER.name : '']);
+}
+
+function _aiAuditFlush(ss) {
+  if (!_AI_AUDIT.length) return;
+  try {
+    var sh = _aiAuditSheet(ss);
+    sh.getRange(Math.max(sh.getLastRow() + 1, 4), 1, _AI_AUDIT.length, 7).setValues(_AI_AUDIT);
+    try { sh.getRange(4, 1, sh.getLastRow(), 1).setNumberFormat('dd/MM/yyyy HH:mm'); } catch (e) { /* تنسيق بس */ }
+  } catch (e) {
+    console.warn('audit: ' + e.message);
+  }
+  _AI_AUDIT = [];
+}
+
+// filters: { from, to (yyyy-MM-dd), user, action, q, limit }
+function _aiAuditList(ss, f) {
+  var sh = ss.getSheetByName(AI.AUDIT_SHEET);
+  if (!sh || sh.getLastRow() < 4) return { success: true, entries: [], users: [], actions: [], total: 0 };
+  var last = sh.getLastRow();
+  var start = f.from ? 4 : Math.max(4, last - 2999);
+  var from = f.from ? _aiDay(f.from) : null;
+  var to = f.to ? _aiAddDays(_aiDay(f.to), 1) : null;
+  var q = _aiNorm(f.q || '');
+  var users = {}, actions = {};
+  var list = sh.getRange(start, 1, last - start + 1, 7).getValues()
+    .filter(function(r) { return r[0] instanceof Date; })
+    .map(function(r) {
+      users[r[1]] = 1;
+      actions[r[3]] = 1;
+      return { t: r[0], time: _aiStamp(r[0]), user: String(r[1]), role: String(r[2]), action: String(r[3]), target: String(r[4]), details: String(r[5]), approver: String(r[6]) };
+    })
+    .filter(function(e) {
+      if (from && e.t < from) return false;
+      if (to && e.t >= to) return false;
+      if (f.user && e.user !== f.user) return false;
+      if (f.action && e.action !== f.action) return false;
+      if (q && _aiNorm(e.target + ' ' + e.details + ' ' + e.user).indexOf(q) === -1) return false;
+      return true;
+    })
+    .reverse();
+  var limit = Math.max(1, Math.min(500, Number(f.limit) || 150));
+  return {
+    success: true, total: list.length,
+    entries: list.slice(0, limit).map(function(e) { delete e.t; return e; }),
+    users: Object.keys(users), actions: Object.keys(actions),
+  };
+}
+
+// ═══════════════════════════════════════════════════════════
+//  💰 الورديات والفلوس
+// ═══════════════════════════════════════════════════════════
+// الأوردرات اللي قبل تشغيل نظام الدفع بتتحسب مدفوعة، عشان عمود «الحساب» ميتملاش بأوردرات قديمة
+function _aiPaySince() {
+  return _aiMemo('pay_since', function() {
+    var v = _aiProp('AI_PAY_SINCE');
+    if (!v) {
+      v = new Date().toISOString();
+      try { PropertiesService.getScriptProperties().setProperty('AI_PAY_SINCE', v); } catch (e) { /* مش مهم */ }
+    }
+    return new Date(v);
+  });
+}
+
+var AI_SHIFT_HEADERS = ['رقم الوردية', 'الموظف', 'ID الموظف', 'فتح', 'قفل', 'بداية الدرج', 'كاش', 'فودافون كاش', 'إنستاباي', 'فيزا',
+  'مرتجع', 'إيداع', 'سحب', 'خصومات', 'عدد الأوردرات', 'الكاش المتوقع', 'الكاش الفعلي', 'الفرق', 'الحالة', 'ملاحظات', 'قفلها'];
+var AI_SHIFT_COL = { cash: 7, vf: 8, instapay: 9, card: 10 };
+
+function _aiShiftsSheet(ss) {
+  return ss.getSheetByName(AI.SHIFTS_SHEET) || _aiMakeSheet(ss, AI.SHIFTS_SHEET,
+    '💰   الورديات  —  وردية لكل كاشير',
+    'الأرقام بتتحدث لوحدها مع كل تحصيل. «الفرق» = الكاش الفعلي − الكاش المتوقع.',
+    AI_SHIFT_HEADERS, [100, 130, 70, 130, 130, 95, 90, 100, 90, 80, 80, 80, 80, 85, 95, 110, 105, 85, 85, 200, 110]);
+}
+
+function _aiPaymentsSheet(ss) {
+  return ss.getSheetByName(AI.PAYMENTS_SHEET) || _aiMakeSheet(ss, AI.PAYMENTS_SHEET,
+    '💳   المدفوعات  —  كل قرش دخل أو خرج من الدرج',
+    'دفع واسترجاع وإيداع وسحب. بيتكتب لوحده.',
+    ['الوقت', 'الأوردر', 'المبلغ', 'الطريقة', 'الوردية', 'الموظف', 'النوع', 'ملاحظة'], [140, 90, 90, 110, 100, 130, 90, 240]);
+}
+
+function _aiShiftRows(ss) {
+  return _aiMemo('shifts', function() {
+    var sh = ss.getSheetByName(AI.SHIFTS_SHEET);
+    if (!sh || sh.getLastRow() < 4) return [];
+    return sh.getRange(4, 1, sh.getLastRow() - 3, AI_SHIFT_HEADERS.length).getValues()
+      .map(function(r, i) { return _aiShiftObj(r, 4 + i); })
+      .filter(function(x) { return x.id; });
+  });
+}
+
+function _aiShiftObj(r, row) {
+  var n = function(v) { return Number(v) || 0; };
+  return {
+    row: row, id: String(r[0] || ''), user: String(r[1] || ''), userId: String(r[2] || ''),
+    openedAt: r[3] instanceof Date ? r[3] : null, closedAt: r[4] instanceof Date ? r[4] : null,
+    opening: n(r[5]), cash: n(r[6]), vf: n(r[7]), instapay: n(r[8]), card: n(r[9]), refunds: n(r[10]),
+    cashIn: n(r[11]), cashOut: n(r[12]), discounts: n(r[13]), orders: n(r[14]),
+    expected: r[15] === '' ? null : n(r[15]), counted: r[16] === '' ? null : n(r[16]), variance: r[17] === '' ? null : n(r[17]),
+    open: String(r[18] || '') === 'مفتوحة', notes: String(r[19] || ''), closedBy: String(r[20] || ''),
+  };
+}
+
+function _aiShiftPublic(s) {
+  if (!s) return null;
+  var expected = s.opening + s.cash + s.cashIn - s.cashOut;
+  return {
+    id: s.id, user: s.user, userId: s.userId, open: s.open,
+    openedAt: s.openedAt ? _aiStamp(s.openedAt) : '', closedAt: s.closedAt ? _aiStamp(s.closedAt) : '',
+    minutes: s.openedAt ? Math.round(((s.closedAt || new Date()).getTime() - s.openedAt.getTime()) / 60000) : 0,
+    opening: s.opening, cash: s.cash, vf: s.vf, instapay: s.instapay, card: s.card, refunds: s.refunds,
+    cashIn: s.cashIn, cashOut: s.cashOut, discounts: s.discounts, orders: s.orders,
+    sales: s.cash + s.vf + s.instapay + s.card,
+    expectedCash: s.open ? expected : s.expected, counted: s.counted, variance: s.variance,
+    notes: s.notes, closedBy: s.closedBy,
+  };
+}
+
+function _aiMyShift(ss, uid) {
+  uid = uid || (_AI_USER && _AI_USER.id);
+  return _aiShiftRows(ss).filter(function(s) { return s.open && s.userId === uid; })[0] || null;
+}
+
+function _aiShiftCached(ss) {
+  var cache = CacheService.getScriptCache();
+  var key = 'ai_shift_' + _AI_USER.id;
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  var pub = _aiShiftPublic(_aiMyShift(ss));
+  try { cache.put(key, JSON.stringify(pub), 60); } catch (e) { /* مش مهم */ }
+  return pub;
+}
+
+function _aiShiftChanged(uid) {
+  delete _AI_MEMO.shifts;
+  CacheService.getScriptCache().remove('ai_shift_' + (uid || (_AI_USER && _AI_USER.id)));
+}
+
+function _aiShiftMine(ss) {
+  return { success: true, shift: _aiShiftPublic(_aiMyShift(ss)) };
+}
+
+function _aiShiftOpen(ss, p) {
+  var mine = _aiMyShift(ss);
+  if (mine) return { success: true, shift: _aiShiftPublic(mine), already: true };
+  var opening = Math.max(0, Math.round(Number(p.opening) || 0));
+  var sh = _aiShiftsSheet(ss);
+  var rows = _aiShiftRows(ss);
+  var maxNo = rows.reduce(function(m, s) { var n = Number(String(s.id).replace(/\D/g, '')); return n > m ? n : m; }, 1000);
+  var id = 'S' + (maxNo + 1);
+  var row = [id, _AI_USER.name, _AI_USER.id, new Date(), '', opening, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', '', '', 'مفتوحة', '', ''];
+  sh.getRange(Math.max(sh.getLastRow() + 1, 4), 1, 1, row.length).setValues([row]);
+  _aiShiftChanged();
+  _aiAudit('فتح وردية', id, 'بداية الدرج ' + opening + ' ج.م');
+  return { success: true, shift: _aiShiftPublic(_aiMyShift(ss)) };
+}
+
+// بيزوّد الأرقام الجارية للوردية (من غير ما نعيد حساب كل المدفوعات)
+function _aiShiftAdd(ss, shift, d) {
+  var sh = _aiShiftsSheet(ss);
+  var r = sh.getRange(shift.row, 7, 1, 9).getValues()[0]; // G..O
+  var map = { cash: 0, vf: 1, instapay: 2, card: 3, refunds: 4, cashIn: 5, cashOut: 6, discounts: 7, orders: 8 };
+  Object.keys(d).forEach(function(k) { if (map[k] != null) r[map[k]] = (Number(r[map[k]]) || 0) + d[k]; });
+  sh.getRange(shift.row, 7, 1, 9).setValues([r]);
+  _aiShiftChanged(shift.userId);
+}
+
+function _aiPaymentRows(ss, rows) {
+  if (!rows.length) return;
+  var sh = _aiPaymentsSheet(ss);
+  sh.getRange(Math.max(sh.getLastRow() + 1, 4), 1, rows.length, 8).setValues(rows);
+}
+
+function _aiPayKey(label) {
+  for (var k in AI_PAY) if (AI_PAY[k] === label) return k;
+  return 'cash';
+}
+
+// تحصيل أوردر أو أكتر (حساب طاولة كاملة) بطريقة دفع واحدة
+function _aiPay(ss, p) {
+  var shift = _aiMyShift(ss);
+  if (!shift) _aiFail('NO_SHIFT', 'افتح ورديتك الأول عشان تحصّل فلوس.');
+  if (!AI_PAY[p.method]) return { error: 'اختار طريقة الدفع.' };
+  var ids = (p.orderIds || (p.orderId != null ? [p.orderId] : [])).map(String).filter(function(x, i, a) { return x && a.indexOf(x) === i; });
+  if (!ids.length) return { error: 'مفيش أوردر للتحصيل.' };
+  var out = _aiPayOrders(ss, ids, p.method, p.tendered, shift, !!p.deliver);
+  if (!out.error) _aiDirty();
+  return out;
+}
+
+function _aiPayOrders(ss, ids, method, tendered, shift, deliver) {
+  var sh = ss.getSheetByName(SH.ORDERS);
+  _aiEnsureOrderCols(sh);
+  var found = [];
+  for (var i = 0; i < ids.length; i++) {
+    var f = _aiFindOrderRow(sh, ids[i]);
+    if (!f) return { error: 'الأوردر ' + ids[i] + ' مش موجود.' };
+    var row = f.data.slice();
+    while (row.length < AI.ORDER_COLS) row.push('');
+    var o = _aiRowToOrder(row);
+    if (o.key === 'cancelled') return { error: 'الأوردر ' + o.id + ' ملغي.' };
+    if (o.paid) return { error: 'الأوردر ' + o.id + ' اتدفع قبل كده.' };
+    found.push({ f: f, row: row, o: o });
+  }
+  var total = 0, discounts = 0, now = new Date(), pays = [];
+  found.forEach(function(x) {
+    x.row[12] = 'مدفوع';
+    x.row[13] = AI_PAY[method];
+    x.row[14] = shift.id;
+    if (deliver && AI_ACTIVE_KEYS.indexOf(x.o.key) !== -1) x.row[6] = AI_STATUS.delivered;
+    sh.getRange(x.f.row, 1, 1, AI.ORDER_COLS).setValues([x.row]);
+    total += x.o.total;
+    discounts += x.o.discount;
+    pays.push([now, x.o.id, x.o.total, AI_PAY[method], shift.id, _AI_USER.name, 'دفع', x.o.table]);
+  });
+  _aiPaymentRows(ss, pays);
+  var add = { discounts: discounts, orders: found.length };
+  add[method] = total;
+  _aiShiftAdd(ss, shift, add);
+  var change = method === 'cash' && Number(tendered) > total ? Math.round(Number(tendered) - total) : 0;
+  _aiAudit('دفع', ids.join('، '), total + ' ج.م · ' + AI_PAY[method] + (change ? ' · الباقي ' + change : ''));
+  return {
+    success: true, total: total, change: change, method: method, methodLabel: AI_PAY[method], orderIds: ids,
+    orders: found.map(function(x) { return _aiOrderPublic(_aiRowToOrder(x.row)); }),
+    shift: _aiShiftPublic(_aiMyShift(ss)),
+  };
+}
+
+// إلغاء أوردر مدفوع = الفلوس بترجع من وردية اللي بيلغي (أو وردية التحصيل لو لسه مفتوحة)
+function _aiRefundOrder(ss, o, row) {
+  var shift = _aiMyShift(ss) || _aiShiftRows(ss).filter(function(s) { return s.open && s.id === o.shiftId; })[0];
+  if (!shift) _aiFail('NO_SHIFT', 'الأوردر ده اتدفع، فإلغاؤه بيرجّع الفلوس. افتح ورديتك الأول.');
+  var method = _aiPayKey(o.payMethod);
+  _aiPaymentRows(ss, [[new Date(), o.id, -o.total, AI_PAY[method], shift.id, _AI_USER.name, 'استرجاع', '']]);
+  var add = { refunds: o.total, orders: -1, discounts: -o.discount };
+  add[method] = -o.total;
+  _aiShiftAdd(ss, shift, add);
+  row[12] = 'مرتجع';
+  _aiAudit('استرجاع', o.id, o.total + ' ج.م · ' + AI_PAY[method]);
+  return { amount: o.total, method: method, shiftId: shift.id };
+}
+
+// p: { orderId, amount? | percent?, reason }
+function _aiDiscount(ss, p) {
+  _aiRequire('orders.discount');
+  var sh = ss.getSheetByName(SH.ORDERS);
+  _aiEnsureOrderCols(sh);
+  var f = _aiFindOrderRow(sh, p.orderId);
+  if (!f) return { error: 'الأوردر مش موجود.' };
+  var row = f.data.slice();
+  while (row.length < AI.ORDER_COLS) row.push('');
+  var o = _aiRowToOrder(row);
+  if (o.key === 'cancelled') return { error: 'الأوردر ملغي.' };
+  if (o.paid) return { error: 'الأوردر اتدفع خلاص.' };
+  var gross = o.total + o.discount;
+  var d = p.percent != null && p.percent !== '' ? Math.round(gross * Math.max(0, Math.min(100, Number(p.percent))) / 100) : Math.round(Number(p.amount) || 0);
+  d = Math.max(0, Math.min(gross, d));
+  row[11] = d || '';
+  row[5] = gross - d;
+  sh.getRange(f.row, 1, 1, AI.ORDER_COLS).setValues([row]);
+  _aiDirty();
+  var reason = String(p.reason || '').trim().slice(0, 100);
+  _aiAudit('خصم', o.id, (o.discount ? o.discount + ' ← ' : '') + d + ' ج.م (الإجمالي ' + gross + ' ← ' + (gross - d) + ')' + (reason ? ' · ' + reason : ''));
+  return { success: true, order: _aiOrderPublic(_aiRowToOrder(row)) };
+}
+
+// إيداع أو سحب من الدرج (مصروفات)
+function _aiShiftCash(ss, p) {
+  var shift = _aiMyShift(ss);
+  if (!shift) _aiFail('NO_SHIFT', 'افتح ورديتك الأول.');
+  var amount = Math.round(Number(p.amount) || 0);
+  if (!(amount > 0)) return { error: 'اكتب المبلغ.' };
+  var out = p.type === 'out';
+  var reason = String(p.reason || '').trim().slice(0, 120);
+  if (out && !reason) return { error: 'اكتب السحب ده لإيه (مثلاً: عيش، بنزين، سلفة).' };
+  _aiPaymentRows(ss, [[new Date(), '', out ? -amount : amount, AI_PAY.cash, shift.id, _AI_USER.name, out ? 'سحب' : 'إيداع', reason]]);
+  _aiShiftAdd(ss, shift, out ? { cashOut: amount } : { cashIn: amount });
+  _aiAudit(out ? 'سحب من الدرج' : 'إيداع في الدرج', shift.id, amount + ' ج.م' + (reason ? ' · ' + reason : ''));
+  return { success: true, shift: _aiShiftPublic(_aiMyShift(ss)) };
+}
+
+// قفل الوردية: الكاشير بيعد الكاش اللي في الدرج، والسيستم بيقارنه باللي المفروض يكون
+function _aiShiftClose(ss, p) {
+  var s = p.shiftId ? _aiShiftRows(ss).filter(function(x) { return x.id === String(p.shiftId); })[0] : _aiMyShift(ss);
+  if (!s) return { error: p.shiftId ? 'الوردية دي مش موجودة.' : 'مفيش وردية مفتوحة.' };
+  if (!s.open) return { error: 'الوردية دي اتقفلت قبل كده.' };
+  if (s.userId !== _AI_USER.id) _aiRequire('shifts.all');
+  if (p.counted === '' || p.counted == null || isNaN(Number(p.counted))) return { error: 'اكتب الكاش اللي في الدرج.' };
+  var counted = Math.round(Number(p.counted));
+  var expected = s.opening + s.cash + s.cashIn - s.cashOut;
+  var variance = counted - expected;
+  var notes = String(p.notes || '').trim().slice(0, 200);
+  _aiShiftsSheet(ss).getRange(s.row, 16, 1, 6).setValues([[expected, counted, variance, 'مقفولة', notes, _AI_USER.name]]);
+  _aiShiftsSheet(ss).getRange(s.row, 5).setValue(new Date());
+  _aiShiftChanged(s.userId);
+  _aiAudit('قفل وردية', s.id, s.user + ' · متوقع ' + expected + ' · فعلي ' + counted + ' · فرق ' + (variance > 0 ? '+' : '') + variance + (notes ? ' · ' + notes : ''));
+  var closed = _aiShiftRows(ss).filter(function(x) { return x.id === s.id; })[0];
+  return { success: true, shift: _aiShiftPublic(closed) };
+}
+
+function _aiShiftsList(ss, f) {
+  var list = _aiShiftRows(ss).slice().reverse();
+  if (f.user) list = list.filter(function(s) { return s.user === f.user; });
+  if (f.status === 'open') list = list.filter(function(s) { return s.open; });
+  var limit = Math.max(1, Math.min(200, Number(f.limit) || 60));
+  return { success: true, total: list.length, shifts: list.slice(0, limit).map(_aiShiftPublic) };
 }

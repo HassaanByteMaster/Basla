@@ -126,3 +126,30 @@ export async function printOrder(order, kind, opts = {}) {
   if (kind === 'kitchen' || kind === 'both') await printHtml(kitchenHtml(order, opts));
   if (kind === 'receipt' || kind === 'both') await printHtml(receiptHtml(order, opts));
 }
+
+// تقرير قفل الوردية
+export function shiftHtml(s, { paper = 80 } = {}) {
+  const line = (k, v, neg) => `<div class="row"><span>${esc(k)}</span><span>${neg && v ? '-' : ''}${n(Math.abs(v || 0))}</span></div>`;
+  return page(`
+    <div class="c"><div class="big">${esc(BRAND_CONFIG.name || '')}</div><div class="tag">تقرير وردية ${esc(s.id)}</div></div>
+    <div class="cut"></div>
+    <div class="row"><span>الكاشير</span><b>${esc(s.user)}</b></div>
+    <div class="row"><span>فتح</span><span>${esc(s.openedAt)}</span></div>
+    <div class="row"><span>قفل</span><span>${esc(s.closedAt || '—')}</span></div>
+    <div class="cut"></div>
+    ${line('بداية الدرج', s.opening)}
+    ${line('كاش', s.cash)}${line('فودافون كاش', s.vf)}${line('إنستاباي', s.instapay)}${line('فيزا', s.card)}
+    ${line('مرتجع', s.refunds, true)}${line('إيداع', s.cashIn)}${line('سحب', s.cashOut, true)}${line('خصومات', s.discounts, true)}
+    <div class="cut"></div>
+    <div class="row total"><span>المبيعات</span><span>${n(s.sales)}</span></div>
+    <div class="row"><span>عدد الأوردرات</span><span>${n(s.orders)}</span></div>
+    <div class="cut"></div>
+    <div class="row"><span>الكاش المتوقع</span><b>${n(s.expectedCash)}</b></div>
+    <div class="row"><span>الكاش الفعلي</span><b>${s.counted == null ? '—' : n(s.counted)}</b></div>
+    <div class="inv" style="margin-top:2mm"><div class="big">${s.variance == null ? '—' : (s.variance > 0 ? 'زيادة +' : s.variance < 0 ? 'عجز ' : 'مظبوط ') + n(s.variance)}</div></div>
+    ${s.notes ? `<div class="note">${esc(s.notes)}</div>` : ''}
+    <div class="cut"></div>
+    <div class="row"><span>توقيع الكاشير</span><span>.................</span></div>
+    <div class="row" style="margin-top:4mm"><span>توقيع المدير</span><span>.................</span></div>
+  `, paper);
+}

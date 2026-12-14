@@ -39,7 +39,7 @@ function loadChat() {
   try { return JSON.parse(store.get(CHAT_KEY)) || []; } catch { return []; }
 }
 
-export default function Chat({ pin, role, open, docked, onClose, context, seed, onDone, onAuthFail, toast, onOpenReports }) {
+export default function Chat({ pin, request, advanced, open, docked, onClose, context, seed, onDone, onAuthFail, toast, onOpenReports }) {
   const [messages, setMessages] = useState(loadChat);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -113,8 +113,9 @@ export default function Chat({ pin, role, open, docked, onClose, context, seed, 
   const confirm = async (msgId, action, edits) => {
     patchAction(msgId, action.id, { state: 'sending' });
     try {
-      const r = await callApi({ action: 'assistantConfirm', pin, actionId: action.id, edits });
-      if (r.code === 'AUTH') { onAuthFail(); return; }
+      // من خلال request عشان لو محتاج موافقة المدير أو وردية مفتوحة النافذة تظهر وتكمّل
+      const r = await request({ action: 'assistantConfirm', actionId: action.id, edits });
+      if (r.cancelled) { patchAction(msgId, action.id, { state: 'pending' }); return; }
       if (r.success) {
         patchAction(msgId, action.id, { state: 'done', result: r });
         toast(r.kind === 'order' ? `أوردر ${r.orderId} وصل المطبخ` : r.kind === 'menu' ? 'المنيو اتعدّل' : r.kind === 'edit' ? 'الأوردر اتعدّل' : 'الحالة اتغيرت');
@@ -160,7 +161,7 @@ export default function Chat({ pin, role, open, docked, onClose, context, seed, 
             <h3>قول أو اكتب، وأنا أجهّزلك الكارت.</h3>
             <p>أي حاجة بتتكتب في الشيت بتستنى تأكيدك الأول.</p>
             <div className="ax-hello__list">
-              {SUGGEST[role === 'owner' ? 'owner' : 'cashier'].map((s) => (
+              {SUGGEST[advanced ? 'owner' : 'cashier'].map((s) => (
                 <button key={s} onClick={() => send(s)} disabled={busy}>{s}</button>
               ))}
             </div>

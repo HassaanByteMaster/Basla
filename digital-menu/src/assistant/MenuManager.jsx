@@ -140,7 +140,7 @@ function MenuForm({ item, categories, request, onClose, onSaved }) {
   );
 }
 
-export default function MenuManager({ boot, request, onItemSaved, onTogglePin, toast }) {
+export default function MenuManager({ boot, request, onItemSaved, onTogglePin, toast, limited }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('all');
   const [vis, setVis] = useState('all');
@@ -186,9 +186,9 @@ export default function MenuManager({ boot, request, onItemSaved, onTogglePin, t
             {q && <button onClick={() => setQ('')} aria-label="امسح"><X size={14} /></button>}
           </label>
           <Seg value={vis} onChange={setVis} options={[{ key: 'all', label: 'الكل' }, { key: 'shown', label: 'الظاهر' }, { key: 'hidden', label: 'المخفي', count: menu.filter((m) => m.hidden).length }]} />
-          <button className="ax-btn ax-btn--primary" onClick={() => setEditing(blank(cat === 'all' ? '' : cat))}><Plus size={17} /> صنف جديد</button>
+          {!limited && <button className="ax-btn ax-btn--primary" onClick={() => setEditing(blank(cat === 'all' ? '' : cat))}><Plus size={17} /> صنف جديد</button>}
         </div>
-        <p className="ax-menu__hint"><Pin size={13} /> المثبّت بيظهر أول حاجة في «الأكثر طلباً» عند الكاشير ({pins.length}/12)</p>
+        {!limited && <p className="ax-menu__hint"><Pin size={13} /> المثبّت بيظهر أول حاجة في «الأكثر طلباً» عند الكاشير ({pins.length}/12)</p>}
 
         <div className="ax-menu__list">
           {shown.length === 0 && <Empty title="مفيش أصناف هنا" />}
@@ -211,11 +211,11 @@ export default function MenuManager({ boot, request, onItemSaved, onTogglePin, t
                   <b>{money(m.price)}</b>
                 </div>
                 <div className="ax-mi__btns">
-                  <button className={`ax-icon ax-icon--sm${pinned ? ' is-on' : ''}`} onClick={() => onTogglePin(m.name)} disabled={m.hidden} title={pinned ? 'شيل التثبيت' : 'ثبّت عند الكاشير'}><Pin size={16} /></button>
+                  {onTogglePin && <button className={`ax-icon ax-icon--sm${pinned ? ' is-on' : ''}`} onClick={() => onTogglePin(m.name)} disabled={m.hidden} title={pinned ? 'شيل التثبيت' : 'ثبّت عند الكاشير'}><Pin size={16} /></button>}
                   <button className="ax-icon ax-icon--sm" onClick={() => toggleHidden(m)} disabled={busyRow === m.row} title={m.hidden ? 'أظهره' : 'اخفيه'}>
                     {busyRow === m.row ? <Loader2 size={16} className="ax-spin" /> : m.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
-                  <button className="ax-icon ax-icon--sm" onClick={() => setEditing(m)} title="تعديل"><Pencil size={16} /></button>
+                  {!limited && <button className="ax-icon ax-icon--sm" onClick={() => setEditing(m)} title="تعديل"><Pencil size={16} /></button>}
                 </div>
               </article>
             );
