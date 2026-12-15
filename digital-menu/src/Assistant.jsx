@@ -206,10 +206,12 @@ function Shell({ pin, initialBoot, theme, setTheme, logout }) {
     setPaying({ orders: [order, ...together], related: same.filter((o) => !together.includes(o)) });
     setEditing(null);
   };
-  const onPaid = (r, print) => {
+  const onPaid = (r, print, handedOver) => {
     setPaying(null);
     if (r.shift) setShift(r.shift);
-    showToast(`اتحصّل ${money(r.total)} ${PAY_LABEL[r.method] || ''}${r.change > 0 ? ` · الباقي ${money(r.change)}` : ''}`, 'ok', 6000);
+    // التيكت يتشال من الراك على طول بدل ما يستنى التحديث الجاي
+    if (r.orders?.length) viewTransition(() => r.orders.forEach((o) => live.patchOrder(o.id, { status: o.status, paid: true, payMethod: o.payMethod })));
+    showToast(`اتحصّل ${money(r.total)} ${PAY_LABEL[r.method] || ''}${handedOver ? ' واتسلّم' : ''}${r.change > 0 ? ` · الباقي ${money(r.change)}` : ''}`, 'ok', 6000);
     if (print && r.orders?.length) {
       const first = r.orders[0];
       const merged = r.orders.length === 1 ? first : {

@@ -12,7 +12,7 @@ const fresh = (draft) => ({
   note: '',
   customer: draft?.customer || { name: '', phone: '' },
   clientId: uid(),
-  pay: { method: 'cash', tendered: '', later: false },
+  pay: { method: 'cash', tendered: '', now: false },
 });
 
 export default function Cashier({ boot, menuByName, request, onCreated, onQueued, onTogglePin, draft, canPay }) {
@@ -26,8 +26,8 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
   const count = t.lines.reduce((s, l) => s + l.qty, 0);
   const total = linesTotal(t.lines);
   const takeaway = t.table === TAKEAWAY;
-  // تيك أواي بيدفع وهو بيطلب، والصالة بتدفع لما تقفل
-  const payNow = canPay && takeaway && !t.pay.later;
+  // الدفع عند الاستلام: التيك أواي بيتحاسب لما ياخد الأوردر، إلا لو الزبون عايز يدفع دلوقتي
+  const payNow = canPay && takeaway && !!t.pay.now;
   const shortCash = payNow && t.pay.method === 'cash' && t.pay.tendered !== '' && Number(t.pay.tendered) < total;
 
   const add = (item, option, qty) => {
@@ -130,14 +130,14 @@ export default function Cashier({ boot, menuByName, request, onCreated, onQueued
           <div className="ax-tk__total"><span>الإجمالي · {count} صنف</span><b>{money(total)}</b></div>
 
           {canPay && takeaway && t.lines.length > 0 && (
-            <div className="ax-tk__pay">
+            <div className={`ax-tk__pay${t.pay.now ? '' : ' is-cod'}`}>
               <div className="ax-tk__payhead">
-                <span><Wallet size={15} /> الدفع</span>
-                <button className={`ax-chip${t.pay.later ? ' on' : ''}`} onClick={() => setT({ ...t, pay: { ...t.pay, later: !t.pay.later } })}>
-                  <Clock3 size={13} /> هيدفع بعدين
+                <span>{t.pay.now ? <><Wallet size={15} /> الدفع دلوقتي</> : <><Clock3 size={15} /> الدفع عند الاستلام</>}</span>
+                <button className={`ax-chip${t.pay.now ? ' on' : ''}`} onClick={() => { setT({ ...t, pay: { ...t.pay, now: !t.pay.now } }); setErr(''); }}>
+                  {t.pay.now ? 'خليه عند الاستلام' : <><Wallet size={13} /> يدفع دلوقتي</>}
                 </button>
               </div>
-              {!t.pay.later && <TicketPay total={total} pay={t.pay} onChange={(pay) => { setT({ ...t, pay }); setErr(''); }} />}
+              {t.pay.now && <TicketPay total={total} pay={t.pay} onChange={(pay) => { setT({ ...t, pay }); setErr(''); }} />}
             </div>
           )}
 

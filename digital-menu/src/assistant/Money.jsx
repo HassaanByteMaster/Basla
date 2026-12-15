@@ -97,7 +97,7 @@ function CashTendered({ total, value, onChange }) {
   );
 }
 
-// في التيكت (تيك أواي بيدفع وهو بيطلب)
+// في التيكت (لو زبون التيك أواي عايز يدفع وهو بيطلب)
 export function TicketPay({ total, pay, onChange }) {
   return (
     <div className="ax-tkpay">
@@ -121,6 +121,9 @@ export function PayModal({ orders, related = [], request, canDiscount, onDone, o
   const chosen = list.filter((o) => picked.has(o.id));
   const total = chosen.reduce((s, o) => s + (o.total || 0), 0);
   const table = chosen[0]?.table;
+  // لو كله جاهز أو اتسلّم، التحصيل بيقفل الأوردر (تسليم التيك أواي أو حساب الطاولة)
+  const deliver = chosen.length > 0 && chosen.every((o) => o.status === 'ready' || o.status === 'delivered');
+  const handsOver = deliver && chosen.some((o) => o.status === 'ready');
 
   const toggle = (id) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
@@ -134,16 +137,15 @@ export function PayModal({ orders, related = [], request, canDiscount, onDone, o
   const pay = async () => {
     if (!chosen.length) return;
     setBusy(true); setErr('');
-    const deliver = chosen.every((o) => o.status === 'ready' || o.status === 'delivered');
     const r = await request({ action: 'assistantPay', orderIds: chosen.map((o) => o.id), method, tendered: Number(tendered) || undefined, deliver });
     setBusy(false);
-    if (r.success) onDone(r, print);
+    if (r.success) onDone(r, print, handsOver);
     else if (!r.cancelled) setErr(r.error || 'محصلش التحصيل.');
   };
 
   return (
     <Modal
-      wide title={chosen.length > 1 ? `حساب ${tableLabel(table)}` : `تحصيل أوردر #${chosen[0]?.id || orders[0]?.id}`}
+      wide title={chosen.length > 1 ? `حساب ${tableLabel(table)}` : `${handsOver ? 'حاسب وسلّم' : 'تحصيل'} أوردر #${chosen[0]?.id || orders[0]?.id}`}
       icon={<Wallet size={20} />} sub={list.length > 1 ? 'علّم الأوردرات اللي هتتحاسب مع بعض' : tableLabel(table)}
       onClose={onClose}
       footer={(
@@ -152,7 +154,7 @@ export function PayModal({ orders, related = [], request, canDiscount, onDone, o
           <div className="ax-pay__foot">
             <label className="ax-check"><input type="checkbox" checked={print} onChange={(e) => setPrint(e.target.checked)} /><i />اطبع إيصال</label>
             <button className="ax-btn ax-btn--primary ax-btn--xl" onClick={pay} disabled={busy || !chosen.length}>
-              {busy ? <Loader2 size={18} className="ax-spin" /> : <Check size={18} />} حصّل {money(total)}
+              {busy ? <Loader2 size={18} className="ax-spin" /> : <Check size={18} />} حصّل {money(total)}{handsOver ? ' وسلّم' : ''}
             </button>
           </div>
         </>

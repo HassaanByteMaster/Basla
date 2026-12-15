@@ -825,7 +825,7 @@ function _aiCreateOrderDirect(ss, p) {
   var cache = CacheService.getScriptCache();
   var cid = p.clientId ? 'ai_cid_' + String(p.clientId).slice(0, 60) : '';
   if (cid && cache.get(cid)) return JSON.parse(cache.get(cid));
-  // التيك أواي بيدفع وهو بيطلب: نتأكد من الوردية وطريقة الدفع قبل ما نسجّل أي حاجة
+  // لو الكاشير حصّل وهو بيسجّل (دفع مقدم): نتأكد من الوردية وطريقة الدفع قبل ما نسجّل أي حاجة
   var shift = null;
   if (p.pay) {
     _aiRequire('orders.pay');

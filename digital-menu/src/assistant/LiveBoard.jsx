@@ -26,6 +26,8 @@ function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint, onPay, can }
   const isBill = order.status === 'delivered';
   const takeaway = order.table === TAKEAWAY;
   const printOpts = kitchen ? PRINT_OPTS.slice(0, 1) : PRINT_OPTS;
+  // التيك أواي بيدفع عند الاستلام: لما يجهز، زرار واحد بيحاسب ويسلّم
+  const handover = payable && takeaway && order.status === 'ready';
   const pct = isBill ? 100 : Math.min(100, Math.max(4, (order.minutes / LATE_MIN) * 100));
   return (
     <div className="ax-hang" style={{ viewTransitionName: `tk-${order.id}` }}>
@@ -83,13 +85,16 @@ function OrderCard({ order, fresh, late, onStatus, onEdit, onPrint, onPay, can }
                   value={null} options={printOpts} onChange={(k) => onPrint(order, k)}
                 />
               )}
-              {payable && (isBill || takeaway || !next) && (
+              {handover && (
+                <button className="ax-mini ax-mini--pay" onClick={() => onPay(order)}><Wallet size={14} /> حاسب وسلّم</button>
+              )}
+              {payable && !handover && (isBill || !next) && (
                 <button className="ax-mini ax-mini--pay" onClick={() => onPay(order)}><Wallet size={14} /> حاسب</button>
               )}
-              {payable && !isBill && next && !takeaway && (
+              {payable && !handover && !isBill && next && (
                 <button className="ax-mini ax-mini--ghost" onClick={() => onPay(order)} title="حاسب دلوقتي" aria-label="حاسب"><Wallet size={14} /></button>
               )}
-              {next && <button className={`ax-mini ax-mini--to-${next}`} onClick={() => onStatus(order.id, next)}>{s.nextLabel}</button>}
+              {next && !handover && <button className={`ax-mini ax-mini--to-${next}`} onClick={() => onStatus(order.id, next)}>{s.nextLabel}</button>}
             </span>
           )}
         </footer>
